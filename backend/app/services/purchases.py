@@ -17,9 +17,11 @@ from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import events
 from app.core.exceptions import ConflictError, NotFoundError
-from app.models import Book, Notification, PurchaseRequest, PurchaseVote, User
-from app.models.enums import NotificationKind, PurchaseStatus
+from app.events.acquisitions import PurchaseAdded
+from app.models import Book, PurchaseRequest, PurchaseVote, User
+from app.models.enums import PurchaseStatus
 
 MAX_OPEN_PER_READER = 10
 ACTIVE = (PurchaseStatus.OPEN, PurchaseStatus.ORDERED)
@@ -238,15 +240,7 @@ async def update(
                     select(PurchaseVote.user_id).where(PurchaseVote.request_id == request.id)
                 )
             ).all()
-            for voter in voters:
-                session.add(
-                    Notification(
-                        id=uuid.uuid4(),
-                        user_id=voter,
-                        book_id=book_id,
-                        kind=NotificationKind.PURCHASE_ADDED,
-                    )
-                )
+            await events.publish(session, PurchaseAdded(book_id=book_id, voter_ids=tuple(voters)))
         request.status = status
     await session.commit()
     return await _view(session, staff, request)

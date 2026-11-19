@@ -11,6 +11,7 @@ R3: contexts depend on each other without cycles. When a context must make anoth
 from __future__ import annotations
 
 import ast
+import importlib
 import inspect
 from collections import defaultdict
 from pathlib import Path
@@ -18,8 +19,6 @@ from pathlib import Path
 import app
 from app.core import events
 from app.core.events import DomainEvent
-from app.events import catalog as catalog_events
-from app.events import circulation as circulation_events
 from app.wiring import wire
 
 APP = Path(app.__file__).parent
@@ -66,7 +65,7 @@ CONTEXTS: dict[str, dict[str, set[str]]] = {
         }
     },
     "Curation": {"services": {"collections"}},
-    "Acquisitions": {"services": {"purchases"}},
+    "Acquisitions": {"services": {"purchases"}, "events": {"acquisitions"}},
     "Reporting": {"services": {"reports", "audit", "integration_check"}},
 }
 
@@ -240,7 +239,7 @@ def test_every_published_event_has_a_subscriber() -> None:
     wire()
     published = [
         cls
-        for module in (catalog_events, circulation_events)
+        for module in (importlib.import_module(f"app.events.{name}") for name in _modules("events"))
         for _, cls in inspect.getmembers(module, inspect.isclass)
         if issubclass(cls, DomainEvent)
         and cls is not DomainEvent

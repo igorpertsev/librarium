@@ -140,6 +140,7 @@ need, so they don't read the producer's tables to fill gaps.
 | --- | --- |
 | Catalog | `CopiesWithdrawn`, `CopiesMarkedAvailable` |
 | Circulation | `OrderPlaced`, `OrderStatusChanged`, `LoanRenewed`, `BookAvailableToWaitingReaders`, `HoldOffered`, `ReservationReady` |
+| Acquisitions | `PurchaseAdded` |
 
 Events are not stored. The notices they lead to are stored already, as rows the notifier delivers
 later. A stored event outbox becomes worth having only when a reaction has to run outside the
@@ -387,10 +388,10 @@ mechanical and is the first step.
 
 ### Quick searches
 
-Each search should return nothing in new code; the comment says what it returns today.
+Each search should return nothing in new code:
 
 ```bash
-grep -rn "Notification(" backend/app/services | grep -v services/notifications.py  # purchases.py only
+grep -rn "Notification(" backend/app/services | grep -v services/notifications.py
 ```
 
 ```bash
@@ -426,7 +427,6 @@ Existing violations, largest first. Fix one when you work in that area; never ad
 | R2 | Identity's `account.py` imports 12 models from 5 other contexts to export and delete a member | Replace Method Call with Domain Event (`MemberDeleted`); each context exports and erases its own data |
 | R2 | Notifications reads `Order`, `BookHold` and `BookTranslation` to word messages | Events carry what the message needs (R6) |
 | R2 | Reporting reads `Order`, `OrderItem` and `WaitlistEntry`; Inventory's `desk.py` reads `Order` and `BookHold` | Extract Specialized Service (read functions in Circulation) |
-| R6 | `purchases.py` builds `Notification` rows itself when a suggested book is added | Publish `PurchaseAdded` and let Notifications react |
 | R4, R5 | `users` mixes credentials, profile, contacts, Telegram chat and calendar token | Extract Specialized Table when Members or Notifications change |
 | R4 | `library_settings` holds Circulation rules, `require_staff_mfa` (Identity) and `pick_group_id` (Curation) | Move each setting to its owner |
 | L4 | 11 direct `.status =` assignments in `orders`, `reservations`, `purchases`, `books`, `notifications` | Replace Setter, then Remove Setter |

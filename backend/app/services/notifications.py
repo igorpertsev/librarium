@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.exceptions import ConflictError
+from app.events.acquisitions import PurchaseAdded
 from app.events.circulation import (
     BookAvailableToWaitingReaders,
     HoldOffered,
@@ -192,6 +193,19 @@ async def on_hold_offered(session: AsyncSession, event: HoldOffered) -> None:
             book_id=event.book_id,
             kind=NotificationKind.BOOK_HELD,
         )
+    )
+
+
+async def on_purchase_added(session: AsyncSession, event: PurchaseAdded) -> None:
+    """Everybody who voted for a suggestion hears that the library now has the book."""
+    session.add_all(
+        Notification(
+            id=uuid.uuid4(),
+            user_id=voter_id,
+            book_id=event.book_id,
+            kind=NotificationKind.PURCHASE_ADDED,
+        )
+        for voter_id in event.voter_ids
     )
 
 

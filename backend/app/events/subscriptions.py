@@ -8,6 +8,7 @@ run in the order listed.
 from __future__ import annotations
 
 from app.core import events
+from app.events.acquisitions import PurchaseAdded
 from app.events.catalog import CopiesMarkedAvailable, CopiesWithdrawn
 from app.events.circulation import (
     BookAvailableToWaitingReaders,
@@ -34,5 +35,8 @@ def register() -> None:
     )
     events.subscribe(HoldOffered, notifications.on_hold_offered)
     events.subscribe(ReservationReady, notifications.on_reservation_ready)
+
+    # Acquisitions -> Notifications
+    events.subscribe(PurchaseAdded, notifications.on_purchase_added)
 
     events.mark_wired()
