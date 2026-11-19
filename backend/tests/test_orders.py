@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Book, LibrarySettings, Order, OrderItem
 from app.models.enums import BookCategory, OrderStatus
-from app.repositories.books import reserved_book_ids
+from app.repositories.availability import reserved_book_ids
 from app.services import orders as orders_service
 from app.services.library_settings import get_library_settings
 from app.services.orders import allocate_batch_price

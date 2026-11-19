@@ -22,7 +22,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
 from app.models import Book, Stocktake, StocktakeCount, User
 from app.models.enums import BookStatus
-from app.repositories.books import active_reservation_exists, copy_group_key
+from app.repositories.availability import active_reservation_exists
+from app.repositories.books import copy_group_key
 
 ISBN_CHARS = re.compile(r"[^0-9Xx]")
 

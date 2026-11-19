@@ -36,6 +36,7 @@ from app.services.translation_lookup import (
     WikimediaClient,
     make_machine_translator,
 )
+from app.wiring import wire
 
 logger = logging.getLogger("app")
 access_logger = logging.getLogger("app.request")
@@ -66,6 +67,7 @@ def _add_cors_and_caching(app: FastAPI, settings: Settings) -> None:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
     _configure_observability(settings)
+    wire()
     database = Database(settings)
 
     # Outgoing HTTP (Open Library, Wikidata and Wikipedia lookups from the admin portal).

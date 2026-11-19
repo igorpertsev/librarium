@@ -4,11 +4,13 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import case, delete, func, select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import events
 from app.core.exceptions import NotFoundError
-from app.models import Book, BookTranslation, CartItem, Series
+from app.events.catalog import CopiesMarkedAvailable, CopiesWithdrawn
+from app.models import Book, BookTranslation, Series
 from app.models.enums import BookStatus
 from app.repositories import books as books_repo
 from app.repositories.books import BookFilters
@@ -22,7 +24,7 @@ from app.schemas.book import (
     BulkResult,
 )
 from app.schemas.translation import BookTranslationIn
-from app.services import catalog, waitlist
+from app.services import catalog
 
 
 def book_not_found() -> NotFoundError:
@@ -187,7 +189,7 @@ async def update_book(session: AsyncSession, book_id: uuid.UUID, patch: BookUpda
             session, book, changes, translations, tags_changed=tags is not None
         )
     if book.status is BookStatus.AVAILABLE:
-        await waitlist.notify_waiting_readers(session, [book.id])
+        await events.publish(session, CopiesMarkedAvailable(book_ids=(book.id,)))
     await session.commit()
     # Existing orders keep their snapshot; only the catalogue entry changes.
     return await get_book(session, book_id)
@@ -258,12 +260,12 @@ async def deactivate_book(session: AsyncSession, book_id: uuid.UUID) -> None:
     if book is None or not book.is_active:
         raise book_not_found()
     book.is_active = False
-    await session.execute(delete(CartItem).where(CartItem.book_id == book_id))
+    await events.publish(session, CopiesWithdrawn(book_ids=(book_id,)))
     await session.commit()
 
 
 async def stats(session: AsyncSession) -> BookStats:
-    reserved = books_repo.active_reservation_exists(Book.id)
+    reserved = books_repo.availability().active_reservation_exists(Book.id)
     row = (
         await session.execute(
             select(
@@ -315,9 +317,9 @@ async def bulk_update(session: AsyncSession, body: BulkBookUpdate) -> BulkResult
             copy.is_active = False
     ids = [copy.id for copy in copies]
     if body.deactivate:
-        await session.execute(delete(CartItem).where(CartItem.book_id.in_(ids)))
+        await events.publish(session, CopiesWithdrawn(book_ids=tuple(ids)))
     elif body.status is BookStatus.AVAILABLE:
-        await waitlist.notify_waiting_readers(session, ids)
+        await events.publish(session, CopiesMarkedAvailable(book_ids=tuple(ids)))
     await session.commit()
     return BulkResult(
         titles=len({copy.copy_group_id or copy.id for copy in copies}), copies=len(ids)

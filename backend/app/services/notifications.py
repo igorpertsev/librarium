@@ -22,12 +22,20 @@ from email.message import EmailMessage
 from email.utils import formataddr, make_msgid
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.exceptions import ConflictError
+from app.events.circulation import (
+    BookAvailableToWaitingReaders,
+    HoldOffered,
+    LoanRenewed,
+    OrderPlaced,
+    OrderStatusChanged,
+    ReservationReady,
+)
 from app.models import (
     Book,
     BookHold,
@@ -45,8 +53,9 @@ from app.models.enums import (
     UiLanguage,
 )
 from app.repositories import orders as orders_repo
-from app.repositories.books import reserved_book_ids
+from app.repositories.availability import reserved_book_ids
 from app.services.library_settings import get_library_settings
+from app.services.orders import order_not_found
 from app.services.telegram import Bot, TelegramError
 from app.services.web_push import PushMessage, PushSender, has_subscriptions, send_to_user
 
@@ -108,6 +117,93 @@ async def queue_manual_reminder(
     session.add(notification)
     await session.flush()
     return notification
+
+
+async def remind_customer(session: AsyncSession, order_id: uuid.UUID) -> Notification:
+    """Queue a due-date reminder for a borrowed order right away (librarians)."""
+    order = await orders_repo.lock_order(session, order_id)
+    if order is None:
+        raise order_not_found()
+    if order.status is not OrderStatus.CONFIRMED:
+        raise ConflictError("Only borrowed orders can be reminded about", code="ORDER_NOT_BORROWED")
+    now = datetime.now(UTC)
+    notification = await queue_manual_reminder(session, order, today=now.date(), now=now)
+    await session.commit()
+    return notification
+
+
+# --- Reactions to Circulation's events (wired in app.events.subscriptions). They run in the
+# publisher's transaction, so a notice is queued only if the change that caused it commits.
+
+# Emails sent when the library changes an order.
+_STATUS_NOTIFICATIONS: dict[OrderStatus, NotificationKind] = {
+    OrderStatus.CONFIRMED: NotificationKind.ORDER_CONFIRMED,
+    OrderStatus.CANCELLED: NotificationKind.ORDER_CANCELLED,
+}
+
+
+async def on_order_placed(session: AsyncSession, event: OrderPlaced) -> None:
+    await enqueue(
+        session,
+        order_id=event.order_id,
+        user_id=event.user_id,
+        kind=NotificationKind.ORDER_RECEIVED,
+    )
+
+
+async def on_order_status_changed(session: AsyncSession, event: OrderStatusChanged) -> None:
+    kind = _STATUS_NOTIFICATIONS.get(event.status)
+    if kind is not None:
+        await enqueue(session, order_id=event.order_id, user_id=event.user_id, kind=kind)
+
+
+async def on_loan_renewed(session: AsyncSession, event: LoanRenewed) -> None:
+    """Reminders for the old due date are dropped, so new ones are sent for the new date."""
+    await session.execute(
+        delete(Notification).where(
+            Notification.order_id == event.order_id,
+            Notification.kind.in_([NotificationKind.DUE_SOON, NotificationKind.OVERDUE]),
+        )
+    )
+
+
+async def on_book_available_to_waiting_readers(
+    session: AsyncSession, event: BookAvailableToWaitingReaders
+) -> None:
+    await session.execute(
+        pg_insert(Notification),
+        [
+            {
+                "id": uuid.uuid4(),
+                "user_id": user_id,
+                "book_id": book_id,
+                "kind": NotificationKind.BOOK_AVAILABLE,
+            }
+            for user_id, book_id in event.readers
+        ],
+    )
+
+
+async def on_hold_offered(session: AsyncSession, event: HoldOffered) -> None:
+    session.add(
+        Notification(
+            id=uuid.uuid4(),
+            user_id=event.user_id,
+            book_id=event.book_id,
+            kind=NotificationKind.BOOK_HELD,
+        )
+    )
+
+
+async def on_reservation_ready(session: AsyncSession, event: ReservationReady) -> None:
+    session.add(
+        Notification(
+            id=uuid.uuid4(),
+            user_id=event.user_id,
+            book_id=event.book_id,
+            kind=NotificationKind.RESERVATION_READY,
+        )
+    )
 
 
 async def queue_reminders(session: AsyncSession, *, today: date, due_soon_days: int) -> int:

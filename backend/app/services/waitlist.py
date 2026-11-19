@@ -17,11 +17,15 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core import events
 from app.core.exceptions import ConflictError, NotFoundError
-from app.models import Book, BookHold, LibrarySettings, Notification, User, WaitlistEntry
-from app.models.enums import BookStatus, NotificationKind
+from app.events.catalog import CopiesMarkedAvailable
+from app.events.circulation import BookAvailableToWaitingReaders, HoldOffered
+from app.models import Book, BookHold, LibrarySettings, User, WaitlistEntry
+from app.models.enums import BookStatus
 from app.models.library_settings import SETTINGS_ROW_ID
-from app.repositories.books import copy_group_key, reserved_ahead_exists, reserved_book_ids
+from app.repositories.availability import reserved_ahead_exists, reserved_book_ids
+from app.repositories.books import copy_group_key
 
 
 async def _groups(session: AsyncSession, book_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
@@ -148,19 +152,20 @@ async def notify_waiting_readers(session: AsyncSession, book_ids: Iterable[uuid.
         )
     ).all()
     if entries:
-        await session.execute(
-            pg_insert(Notification),
-            [
-                {
-                    "id": uuid.uuid4(),
-                    "user_id": user_id,
-                    "book_id": book_id,
-                    "kind": NotificationKind.BOOK_AVAILABLE,
-                }
-                for user_id, book_id in entries
-            ],
+        await events.publish(
+            session,
+            BookAvailableToWaitingReaders(
+                readers=tuple((user_id, book_id) for user_id, book_id in entries)
+            ),
         )
     return len(entries)
+
+
+async def offer_copies_marked_available(
+    session: AsyncSession, event: CopiesMarkedAvailable
+) -> None:
+    """Copies the catalogue marked available may be free: offer them to waiting readers."""
+    await notify_waiting_readers(session, event.book_ids)
 
 
 async def _offer_holds(session: AsyncSession, groups: set[uuid.UUID], hold_for: timedelta) -> int:
@@ -186,14 +191,7 @@ async def _offer_holds(session: AsyncSession, groups: set[uuid.UUID], hold_for: 
                 set_={"user_id": first.user_id, "held_until": held_until, "created_at": func.now()},
             )
         )
-        session.add(
-            Notification(
-                id=uuid.uuid4(),
-                user_id=first.user_id,
-                book_id=copy_id,
-                kind=NotificationKind.BOOK_HELD,
-            )
-        )
+        await events.publish(session, HoldOffered(user_id=first.user_id, book_id=copy_id))
         await session.flush()
         offered += 1
     return offered

@@ -1,20 +1,21 @@
-"""Book queries, including the computed reservation state."""
+"""Catalogue queries: search, filters and listings.
+
+Availability comes from Circulation through the ``Availability`` port below.
+"""
 
 from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import (
     ColumnElement,
-    Date,
     Exists,
     Integer,
-    ScalarSelect,
     and_,
     case,
     cast,
@@ -27,27 +28,8 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from app.models import (
-    AdvanceReservation,
-    Book,
-    BookHold,
-    BookTranslation,
-    LibrarySettings,
-    Order,
-    OrderItem,
-    Series,
-    Tag,
-    book_tags,
-)
-from app.models.enums import (
-    ACTIVE_ORDER_STATUSES,
-    BookCategory,
-    BookStatus,
-    CopyCondition,
-    ReservationStatus,
-    TranslationSource,
-)
-from app.models.library_settings import SETTINGS_ROW_ID
+from app.models import Book, BookTranslation, Series, Tag, book_tags
+from app.models.enums import BookCategory, BookStatus, CopyCondition, TranslationSource
 from app.schemas.book import BookSort, QualityIssue
 
 
@@ -56,103 +38,38 @@ def copy_group_key() -> ColumnElement[uuid.UUID]:
     return func.coalesce(Book.copy_group_id, Book.id)
 
 
-def active_reservation_exists(book_id: InstrumentedAttribute[uuid.UUID]) -> Exists:
-    """EXISTS(an order in an ACTIVE status contains this copy)."""
-    return exists().where(
-        OrderItem.book_id == book_id,
-        OrderItem.order_id == Order.id,
-        Order.status.in_(ACTIVE_ORDER_STATUSES),
-    )
+class Availability(Protocol):
+    """What the catalogue needs from Circulation to show and filter availability.
 
-
-def active_reservation_due_date(book_id: InstrumentedAttribute[uuid.UUID]) -> ScalarSelect[date]:
-    """Due date of the active order holding this copy; NULL when the copy is free.
-
-    Every active order has a due date, so this also answers "is the copy reserved?".
+    Circulation provides it (``app.repositories.availability``) and the start-up wiring
+    (``app.wiring``) connects the two, so Catalog does not import Circulation.
     """
-    return (
-        select(Order.due_date)
-        .join(OrderItem, OrderItem.order_id == Order.id)
-        .where(OrderItem.book_id == book_id, Order.status.in_(ACTIVE_ORDER_STATUSES))
-        .order_by(Order.due_date.desc())
-        .limit(1)
-        .scalar_subquery()
-    )
+
+    def active_reservation_exists(self, book_id: InstrumentedAttribute[uuid.UUID]) -> Exists:
+        """The copy is in an active order."""
+        ...
+
+    def copy_taken(self, book_id: InstrumentedAttribute[uuid.UUID]) -> ColumnElement[bool]:
+        """On loan, held for a reader, or kept for a reservation."""
+        ...
+
+    def unavailable_until(self, book_id: InstrumentedAttribute[uuid.UUID]) -> ColumnElement[date]:
+        """When the copy is expected to be free again; NULL when it is free."""
+        ...
 
 
-def active_hold_until(book_id: InstrumentedAttribute[uuid.UUID]) -> ScalarSelect[date]:
-    """Last day of an unexpired hold on this copy for the next reader; NULL when none."""
-    return (
-        select(cast(BookHold.held_until, Date))
-        .where(BookHold.book_id == book_id, BookHold.held_until > func.now())
-        .scalar_subquery()
-    )
+_availability: Availability | None = None
 
 
-def active_hold_exists(book_id: InstrumentedAttribute[uuid.UUID]) -> Exists:
-    return exists().where(BookHold.book_id == book_id, BookHold.held_until > func.now())
+def use_availability(provider: Availability) -> None:
+    global _availability  # noqa: PLW0603 - set once at start-up by app.wiring
+    _availability = provider
 
 
-def _loan_days() -> ScalarSelect[int]:
-    return (
-        select(LibrarySettings.loan_period_days)
-        .where(LibrarySettings.id == SETTINGS_ROW_ID)
-        .scalar_subquery()
-    )
-
-
-def _kept_for_reservation(book_id: InstrumentedAttribute[uuid.UUID]) -> list[ColumnElement[bool]]:
-    """An active reservation of this copy whose date is less than a loan period away: from
-    then on nobody else may borrow the copy (it would not be back in time)."""
-    return [
-        AdvanceReservation.book_id == book_id,
-        AdvanceReservation.status == ReservationStatus.ACTIVE,
-        AdvanceReservation.starts_on - _loan_days() <= func.current_date(),
-    ]
-
-
-def reserved_ahead_exists(book_id: InstrumentedAttribute[uuid.UUID]) -> Exists:
-    return exists().where(*_kept_for_reservation(book_id))
-
-
-def reserved_ahead_until(book_id: InstrumentedAttribute[uuid.UUID]) -> ScalarSelect[date]:
-    """A copy kept for a reservation is expected back one loan period after its date."""
-    return (
-        select(func.min(AdvanceReservation.starts_on + _loan_days()))
-        .where(*_kept_for_reservation(book_id))
-        .scalar_subquery()
-    )
-
-
-def copy_taken(book_id: InstrumentedAttribute[uuid.UUID]) -> ColumnElement[bool]:
-    """In an active order, held for a reader, or kept for a reader's reservation."""
-    return (
-        active_reservation_exists(book_id)
-        | active_hold_exists(book_id)
-        | reserved_ahead_exists(book_id)
-    )
-
-
-def unavailable_until(book_id: InstrumentedAttribute[uuid.UUID]) -> ColumnElement[date]:
-    """When the copy is expected to be free again: the due date of the order holding it, the
-    end of a hold for another reader, or after a reservation; NULL when it is free."""
-    return func.coalesce(
-        active_reservation_due_date(book_id),
-        active_hold_until(book_id),
-        reserved_ahead_until(book_id),
-    )
-
-
-async def reserved_book_ids(session: AsyncSession, book_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
-    ids = list(book_ids)
-    if not ids:
-        return set()
-    stmt = (
-        select(OrderItem.book_id)
-        .join(Order, Order.id == OrderItem.order_id)
-        .where(OrderItem.book_id.in_(ids), Order.status.in_(ACTIVE_ORDER_STATUSES))
-    )
-    return set((await session.scalars(stmt)).all())
+def availability() -> Availability:
+    if _availability is None:
+        raise RuntimeError("Availability is not wired: call app.wiring.wire() at start-up")
+    return _availability
 
 
 def escape_like(value: str) -> str:
@@ -354,7 +271,7 @@ def _conditions(
     if filters.quality is not None:
         conditions.append(quality_condition(filters.quality))
     if filters.available is not None and per_copy_availability:
-        reserved = copy_taken(Book.id)
+        reserved = availability().copy_taken(Book.id)
         is_available = Book.is_active.is_(True) & (Book.status == BookStatus.AVAILABLE) & ~reserved
         conditions.append(is_available if filters.available else ~is_available)
     return conditions
@@ -388,7 +305,7 @@ async def list_books(
         select(
             Book.id.label("id"),
             group.label("grp"),
-            unavailable_until(Book.id).label("reserved_until"),
+            availability().unavailable_until(Book.id).label("reserved_until"),
             (Book.is_active.is_(True) & (Book.status == BookStatus.AVAILABLE)).label("lendable"),
         )
         .where(*_conditions(filters, per_copy_availability=not group_copies))
@@ -444,7 +361,7 @@ async def copy_counts(session: AsyncSession, book: Book) -> tuple[int, int]:
     """(active copies, copies available now) of the book's title."""
     group = copy_group_key()
     key = book.copy_group_id or book.id
-    reserved = copy_taken(Book.id)
+    reserved = availability().copy_taken(Book.id)
     available = Book.status == BookStatus.AVAILABLE
     row = (
         await session.execute(
@@ -460,7 +377,7 @@ async def get_book_with_reservation(
     session: AsyncSession, book_id: uuid.UUID
 ) -> tuple[Book, date | None] | None:
     """The book and the due date of the order reserving it (None when free)."""
-    stmt = select(Book, unavailable_until(Book.id).label("reserved_until")).where(
+    stmt = select(Book, availability().unavailable_until(Book.id).label("reserved_until")).where(
         Book.id == book_id
     )
     row = (await session.execute(stmt)).first()

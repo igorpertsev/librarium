@@ -116,6 +116,7 @@ from app.services import (
     covers,
     desk,
     duplicates,
+    notifications,
     pickup,
     purchases,
     reports,
@@ -486,7 +487,7 @@ async def admin_settle_late_fee(
     "run. Only for borrowed orders, at most once per 24 hours (409 REMINDER_RECENTLY_SENT).",
 )
 async def admin_remind_customer(order_id: uuid.UUID, session: SessionDep) -> ReminderQueued:
-    notification = await orders_service.remind_customer(session, order_id)
+    notification = await notifications.remind_customer(session, order_id)
     return ReminderQueued(kind=notification.kind, queued_at=notification.created_at)
 
 

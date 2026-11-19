@@ -19,15 +19,17 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import events
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
-from app.models import AdvanceReservation, Book, BookHold, Notification, Order, OrderItem, User
+from app.events.circulation import ReservationReady
+from app.models import AdvanceReservation, Book, BookHold, Order, OrderItem, User
 from app.models.enums import (
     ACTIVE_ORDER_STATUSES,
     BookStatus,
-    NotificationKind,
     ReservationStatus,
 )
-from app.repositories.books import copy_group_key, reserved_ahead_exists
+from app.repositories.availability import reserved_ahead_exists
+from app.repositories.books import copy_group_key
 from app.schemas.book import BookRead
 from app.services import books as books_service
 from app.services import waitlist
@@ -255,13 +257,8 @@ async def activate(session: AsyncSession, now: datetime | None = None) -> int:
             )
         )
         reservation.status = ReservationStatus.FULFILLED
-        session.add(
-            Notification(
-                id=uuid.uuid4(),
-                user_id=reservation.user_id,
-                book_id=reservation.book_id,
-                kind=NotificationKind.RESERVATION_READY,
-            )
+        await events.publish(
+            session, ReservationReady(user_id=reservation.user_id, book_id=reservation.book_id)
         )
         ready += 1
     await session.commit()

@@ -39,8 +39,14 @@ service modules are the only code that writes them.
 | **Acquisitions** | supporting | `purchases` | `purchase_requests`, `purchase_votes` |
 | **Reporting & Audit** | supporting | `reports`, `audit`, `integration_check` | `audit_events` |
 
-A new service module or table is added to this table in the same pull request. If it doesn't fit
-any context, discuss it first: either a context is missing, or the module is doing two jobs.
+Repositories and events belong to contexts too: `repositories/orders.py` and
+`repositories/availability.py` to Circulation, `repositories/books.py` to Catalog,
+`repositories/users.py` to Identity, and `events/<context>.py` to the context that publishes them.
+
+A new service module or table is added to this table in the same pull request, and to `CONTEXTS`
+in `backend/tests/test_architecture.py`; that test fails while a module belongs to no context. If
+it doesn't fit any context, discuss it first: either a context is missing, or the module is doing
+two jobs.
 
 ### R2. A context reads other contexts through their services, not their tables (MUST for new code)
 
@@ -55,10 +61,23 @@ them. A function in the owner's module is one place to change.
 *Fix a violation with:* **Extract Specialized Service**. Move the query into the owning context and
 leave a forwarding call until every caller has switched.
 
-### R3. No dependency cycles between contexts (MUST)
+### R3. No dependency cycles between contexts (MUST, checked by `tests/test_architecture.py`)
 
-If context A calls B, then B must not call A. When the second direction is needed, B publishes a
-domain event and A subscribes to it (R6).
+Dependencies between contexts point one way. Catalog depends on no other context. Circulation
+depends on Catalog, Members and Library Policy. Notifications, Engagement, Inventory, Reporting
+and the rest depend on those. When something has to flow the other way:
+
+- **An upstream context makes a downstream one act:** it publishes a domain event and the
+  downstream context subscribes (R6). Example: Catalog publishes `CopiesWithdrawn`, and
+  Circulation drops those copies from carts.
+- **An upstream context needs to know something only a downstream context knows:** it declares a
+  port (a `Protocol`) and the downstream context provides it. Example: Catalog's `Availability`
+  port in `repositories/books.py`, provided by Circulation's `repositories/availability.py`.
+- **`app/wiring.py` is the composition root.** It is the only code allowed to import both sides,
+  together with `app/events/subscriptions.py`, which it calls. Every entry point calls `wire()` at
+  start-up.
+
+The architecture test fails on any cycle and lists the imports that form it.
 
 *Fix a violation with:* **Replace Method Call with Domain Event.** Name the event after what
 happened, not after the call it replaces. The catalogue's own example of this is the switch "from
@@ -101,17 +120,30 @@ The catalogue keeps old and new tables in sync with triggers during a transition
 need them: one codebase and one deploy write both tables, so the switch happens in a single
 release.
 
-### R6. Side effects in another context go through events (SHOULD; MUST once the event outbox exists)
+### R6. Side effects in another context go through domain events (MUST)
 
-When something happens in one context that others react to, the producer records a domain event
-in the same database transaction and the consumers handle it later. Event names are past tense,
-from the glossary: `OrderPlaced`, `BooksHandedOver`, `BooksReturned`, `HoldOffered`,
-`ReservationReady`, `PurchaseAdded`, `CopyWithdrawn`, `MemberDeleted`. Every event carries the data
-its consumers need, so they don't read the producer's tables to fill gaps.
+When something happens in one context that others react to, the context publishes a domain event
+with `app.core.events.publish()`.
 
-**Until the event outbox exists:** a producer queues a reader notice only through
-`notifications.enqueue()`, never by building `Notification(...)` rows itself. That keeps the outbox
-format in one place and makes switching to events a change in one module.
+- **Handlers run at once, in the publisher's session and transaction.** A reaction commits or
+  rolls back together with the change that caused it, as a direct call would, but the publisher
+  doesn't import the contexts that react.
+- **Events live in `app/events/<context>.py`.** They are the publishing context's published
+  language: frozen dataclasses with no service imports.
+- **`app/events/subscriptions.py` lists who reacts to what.** The architecture test fails if a
+  published event has no subscriber.
+
+Event names are past tense, in the library's words. Every event carries the data its consumers
+need, so they don't read the producer's tables to fill gaps.
+
+| Published by | Events |
+| --- | --- |
+| Catalog | `CopiesWithdrawn`, `CopiesMarkedAvailable` |
+| Circulation | `OrderPlaced`, `OrderStatusChanged`, `LoanRenewed`, `BookAvailableToWaitingReaders`, `HoldOffered`, `ReservationReady` |
+
+Events are not stored. The notices they lead to are stored already, as rows the notifier delivers
+later. A stored event outbox becomes worth having only when a reaction has to run outside the
+publisher's transaction.
 
 *Fix a violation with:* **Replace Method Call with Domain Event.**
 
@@ -300,6 +332,16 @@ Move one context at a time with **Extract Bounded Context**. Suggested order:
 
 ## 4. Checking the rules
 
+### Architecture test (runs with the backend tests)
+
+`backend/tests/test_architecture.py` reads the imports of every service, repository and event
+module and maps each to its context. It fails when:
+
+- a module belongs to no context (R1);
+- contexts depend on each other in a cycle (R3); the failure lists the imports that form it;
+- an event module imports services or repositories (R6);
+- a published event has nobody subscribed (R6).
+
 ### Import contracts (to add to CI)
 
 [import-linter](https://import-linter.readthedocs.io/) can enforce R2, R3 and L1 on every push.
@@ -345,10 +387,10 @@ mechanical and is the first step.
 
 ### Quick searches
 
-Each search should return nothing in new code:
+Each search should return nothing in new code; the comment says what it returns today.
 
 ```bash
-grep -rn "Notification(" backend/app/services | grep -v services/notifications.py
+grep -rn "Notification(" backend/app/services | grep -v services/notifications.py  # purchases.py only
 ```
 
 ```bash
@@ -379,20 +421,19 @@ Existing violations, largest first. Fix one when you work in that area; never ad
 
 | Rule | Where | Refactoring |
 | --- | --- | --- |
-| R3 | Catalog ⇄ Circulation: `books.py` deletes `CartItem` rows and calls `waitlist.notify_waiting_readers` (lines 190, 261, 318), while Circulation calls `books` | Replace Method Call with Domain Event (`CopyWithdrawn`, `CopyReturnedToShelf`) |
 | R5 | `books` is both title and copy; titles exist only as `copy_group_id` (13 uses in services) | Extract Specialized Table + Extract Specialized Anemic Entity (`titles`, `copies`) |
 | R2 | Engagement reads `Order` and `OrderItem` directly (8 imports: `reviews`, `reading_log`, `series_reading`, `recommendations`) | Extract Specialized Service: loan-history functions in Circulation |
 | R2 | Identity's `account.py` imports 12 models from 5 other contexts to export and delete a member | Replace Method Call with Domain Event (`MemberDeleted`); each context exports and erases its own data |
 | R2 | Notifications reads `Order`, `BookHold` and `BookTranslation` to word messages | Events carry what the message needs (R6) |
 | R2 | Reporting reads `Order`, `OrderItem` and `WaitlistEntry`; Inventory's `desk.py` reads `Order` and `BookHold` | Extract Specialized Service (read functions in Circulation) |
-| R6 | `waitlist.py:190`, `reservations.py:259` and `purchases.py:243` build `Notification` rows themselves | Use `notifications.enqueue()` now; domain events later |
+| R6 | `purchases.py` builds `Notification` rows itself when a suggested book is added | Publish `PurchaseAdded` and let Notifications react |
 | R4, R5 | `users` mixes credentials, profile, contacts, Telegram chat and calendar token | Extract Specialized Table when Members or Notifications change |
 | R4 | `library_settings` holds Circulation rules, `require_staff_mfa` (Identity) and `pick_group_id` (Curation) | Move each setting to its owner |
 | L4 | 11 direct `.status =` assignments in `orders`, `reservations`, `purchases`, `books`, `notifications` | Replace Setter, then Remove Setter |
 | L3 | Order transitions live in `enums.py` and `orders.py`, not on `Order` | Move Logic from Service to Entity |
 | L6 | ISBN cleanup implemented four times; money as a bare amount plus currency | Replace Primitive with Value Object |
 | L7 | `Book` (a copy), `CONFIRMED` (handed over), `reservation_active`, `pick` | Enforce Ubiquitous Language |
-| L1 | `/users/me` (33 endpoints, 14 service modules, 5 contexts) and `/admin` (67 endpoints, 19 modules, 9 contexts) live in one router file each | Split into one router per context under the same URL prefixes |
+| L1 | `/users/me` (33 endpoints, 14 service modules, 5 contexts) and `/admin` (67 endpoints, 20 modules, 10 contexts) live in one router file each | Split into one router per context under the same URL prefixes |
 
 ---
 

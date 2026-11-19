@@ -22,20 +22,21 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import events
 from app.core.exceptions import BadRequestError, BookUnavailableError, ConflictError, NotFoundError
-from app.models import Book, Cart, CartItem, LibrarySettings, Notification, Order, OrderItem, User
+from app.events.circulation import LoanRenewed, OrderPlaced, OrderStatusChanged
+from app.models import Book, Cart, CartItem, LibrarySettings, Order, OrderItem, User
 from app.models.enums import (
     ACTIVE_ORDER_STATUSES,
     CUSTOMER_CANCELLABLE_STATUSES,
     ORDER_STATUS_TRANSITIONS,
     BookStatus,
-    NotificationKind,
     OrderStatus,
 )
 from app.repositories import orders as orders_repo
-from app.repositories.books import reserved_book_ids
+from app.repositories.availability import reserved_book_ids
 from app.schemas.pickup import PickupChoice
-from app.services import family, holds, notifications, pickup, reservations, waitlist
+from app.services import family, holds, pickup, reservations, waitlist
 from app.services.library_settings import get_library_settings
 
 ACTIVE_BOOK_INDEX = "uq_order_items_active_book"
@@ -201,10 +202,8 @@ async def place_order(
             raise BookUnavailableError(requested) from exc
         raise
 
-    # Outbox: the "request received" email is queued in the same transaction.
-    await notifications.enqueue(
-        session, order_id=order.id, user_id=user.id, kind=NotificationKind.ORDER_RECEIVED
-    )
+    # Reactions (the "request received" email) run in the same transaction.
+    await events.publish(session, OrderPlaced(order_id=order.id, user_id=user.id))
 
     # 13. Commit: the order, its reservations and the cart change become visible atomically.
     await session.commit()
@@ -241,14 +240,6 @@ async def _apply_status(session: AsyncSession, order: Order, new_status: OrderSt
         .where(OrderItem.order_id == order.id)
         .values(reservation_active=new_status in ACTIVE_ORDER_STATUSES)
     )
-
-
-# Emails sent when the library changes an order (customers cancelling their own request
-# are not emailed about it).
-_STATUS_NOTIFICATIONS: dict[OrderStatus, NotificationKind] = {
-    OrderStatus.CONFIRMED: NotificationKind.ORDER_CONFIRMED,
-    OrderStatus.CANCELLED: NotificationKind.ORDER_CANCELLED,
-}
 
 
 def _invalid_transition(current: OrderStatus, target: OrderStatus) -> ConflictError:
@@ -289,11 +280,12 @@ async def change_status(
         if new_status not in ORDER_STATUS_TRANSITIONS[order.status]:
             raise _invalid_transition(order.status, new_status)
         await _apply_status(session, order, new_status)
-        kind = _STATUS_NOTIFICATIONS.get(new_status)
-        if kind is not None:
-            await notifications.enqueue(
-                session, order_id=order.id, user_id=order.user_id, kind=kind
-            )
+        # Only the library's changes are announced: a reader cancelling their own request
+        # (cancel_own_order) is not emailed about it.
+        await events.publish(
+            session,
+            OrderStatusChanged(order_id=order.id, user_id=order.user_id, status=new_status),
+        )
         if new_status not in ACTIVE_ORDER_STATUSES:  # the books are back on the shelf
             await waitlist.notify_waiting_readers(session, await _book_ids(session, order.id))
         await session.commit()
@@ -333,29 +325,9 @@ async def renew_own_order(session: AsyncSession, user: User, order_id: uuid.UUID
         )
     order.due_date += timedelta(days=library.loan_period_days)
     order.renewal_count += 1
-    # Reminders for the old due date are dropped, so new ones are sent for the new date.
-    await session.execute(
-        delete(Notification).where(
-            Notification.order_id == order.id,
-            Notification.kind.in_([NotificationKind.DUE_SOON, NotificationKind.OVERDUE]),
-        )
-    )
+    await events.publish(session, LoanRenewed(order_id=order.id))
     await session.commit()
     return await get_order(session, order_id)
-
-
-async def remind_customer(session: AsyncSession, order_id: uuid.UUID) -> Notification:
-    """Queue a due-date reminder for a borrowed order right away (librarians)."""
-    order = await orders_repo.lock_order(session, order_id)
-    if order is None:
-        raise order_not_found()
-    if order.status is not OrderStatus.CONFIRMED:
-        raise ConflictError("Only borrowed orders can be reminded about", code="ORDER_NOT_BORROWED")
-    notification = await notifications.queue_manual_reminder(
-        session, order, today=_today(), now=datetime.now(UTC)
-    )
-    await session.commit()
-    return notification
 
 
 async def change_due_date(session: AsyncSession, order_id: uuid.UUID, due_date: date) -> Order:

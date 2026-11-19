@@ -52,6 +52,7 @@ from app.services.translation_lookup import (
     make_machine_translator,
 )
 from app.services.translations import translate_catalogue
+from app.wiring import wire
 
 DEMO_BOOKS_FILE = Path(__file__).parent / "seed_data" / "demo_books.json"
 DEMO_SERIES_RU = {"Harry Potter": "Гарри Поттер", "The Hunger Games": "Голодные игры"}
@@ -341,6 +342,7 @@ def _export_openapi(path: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    wire()  # the notifier's holds and reservations publish domain events
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     commands = parser.add_subparsers(dest="command", required=True)
 

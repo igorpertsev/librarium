@@ -11,9 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import contains_eager
 
 from app.core.exceptions import BookUnavailableError
+from app.events.catalog import CopiesWithdrawn
 from app.models import Book, Cart, CartItem, User
 from app.models.enums import BookStatus
-from app.repositories.books import active_reservation_due_date, get_book_with_reservation
+from app.repositories.availability import active_reservation_due_date
+from app.repositories.books import get_book_with_reservation
 from app.schemas.book import BookRead
 from app.schemas.cart import CartItemRead, CartRead
 from app.services import holds
@@ -120,3 +122,8 @@ async def clear(session: AsyncSession, user: User) -> CartRead:
         await session.execute(delete(CartItem).where(CartItem.cart_id == cart_id))
         await session.commit()
     return await build_cart(session, user.id)
+
+
+async def drop_withdrawn_copies(session: AsyncSession, event: CopiesWithdrawn) -> None:
+    """Withdrawn copies leave every cart: the catalogue no longer lends them."""
+    await session.execute(delete(CartItem).where(CartItem.book_id.in_(event.book_ids)))
