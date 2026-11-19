@@ -15,9 +15,9 @@ from sqlalchemy import ColumnElement, Date, Exists, ScalarSelect, cast, exists, 
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
-from app.models import AdvanceReservation, BookHold, LibrarySettings, Order, OrderItem
+from app.models import AdvanceReservation, BookHold, Order, OrderItem
 from app.models.enums import ACTIVE_ORDER_STATUSES, ReservationStatus
-from app.models.library_settings import SETTINGS_ROW_ID
+from app.repositories.library_settings import loan_period_days
 
 
 def active_reservation_exists(book_id: InstrumentedAttribute[uuid.UUID]) -> Exists:
@@ -57,21 +57,13 @@ def active_hold_exists(book_id: InstrumentedAttribute[uuid.UUID]) -> Exists:
     return exists().where(BookHold.book_id == book_id, BookHold.held_until > func.now())
 
 
-def _loan_days() -> ScalarSelect[int]:
-    return (
-        select(LibrarySettings.loan_period_days)
-        .where(LibrarySettings.id == SETTINGS_ROW_ID)
-        .scalar_subquery()
-    )
-
-
 def _kept_for_reservation(book_id: InstrumentedAttribute[uuid.UUID]) -> list[ColumnElement[bool]]:
     """An active reservation of this copy whose date is less than a loan period away: from
     then on nobody else may borrow the copy (it would not be back in time)."""
     return [
         AdvanceReservation.book_id == book_id,
         AdvanceReservation.status == ReservationStatus.ACTIVE,
-        AdvanceReservation.starts_on - _loan_days() <= func.current_date(),
+        AdvanceReservation.starts_on - loan_period_days() <= func.current_date(),
     ]
 
 
@@ -82,7 +74,7 @@ def reserved_ahead_exists(book_id: InstrumentedAttribute[uuid.UUID]) -> Exists:
 def reserved_ahead_until(book_id: InstrumentedAttribute[uuid.UUID]) -> ScalarSelect[date]:
     """A copy kept for a reservation is expected back one loan period after its date."""
     return (
-        select(func.min(AdvanceReservation.starts_on + _loan_days()))
+        select(func.min(AdvanceReservation.starts_on + loan_period_days()))
         .where(*_kept_for_reservation(book_id))
         .scalar_subquery()
     )

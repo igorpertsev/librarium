@@ -8,15 +8,14 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Book, Order, OrderItem, User
-from app.models.enums import OrderStatus
+from app.models import Book, User
 from app.repositories.books import BookFilters, copy_group_key
+from app.repositories.loans import ORDERED, loans
 from app.schemas.book import BookRead, BookSort
 from app.services import books as books_service
 
 MAX_VOLUMES = 100
 # Orders that count as "read or reading" (a cancelled request does not).
-_READ = (OrderStatus.PENDING, OrderStatus.CONFIRMED, OrderStatus.RETURNED)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,11 +55,11 @@ async def neighbours(session: AsyncSession, book_id: uuid.UUID) -> Neighbours:
 async def next_for_reader(session: AsyncSession, user: User) -> list[BookRead]:
     """For each series the reader has borrowed from, the first volume after the furthest one
     they borrowed that they have not borrowed yet."""
+    loan = loans(ORDERED)
     read = (
         select(Book.series_id, copy_group_key().label("grp"), Book.series_position)
-        .join(OrderItem, OrderItem.book_id == Book.id)
-        .join(Order, Order.id == OrderItem.order_id)
-        .where(Order.user_id == user.id, Order.status.in_(_READ), Book.series_id.is_not(None))
+        .join(loan, loan.c.book_id == Book.id)
+        .where(loan.c.user_id == user.id, Book.series_id.is_not(None))
     )
     rows = (await session.execute(read)).all()
     furthest: dict[uuid.UUID, float] = {}

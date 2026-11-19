@@ -21,11 +21,11 @@ from app.core import events
 from app.core.exceptions import ConflictError, NotFoundError
 from app.events.catalog import CopiesMarkedAvailable
 from app.events.circulation import BookAvailableToWaitingReaders, HoldOffered
-from app.models import Book, BookHold, LibrarySettings, User, WaitlistEntry
+from app.models import Book, BookHold, User, WaitlistEntry
 from app.models.enums import BookStatus
-from app.models.library_settings import SETTINGS_ROW_ID
 from app.repositories.availability import reserved_ahead_exists, reserved_book_ids
 from app.repositories.books import copy_group_key
+from app.services.library_settings import get_library_settings
 
 
 async def _groups(session: AsyncSession, book_ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
@@ -137,8 +137,7 @@ async def notify_waiting_readers(session: AsyncSession, book_ids: Iterable[uuid.
     the caller's transaction; returns how many readers were told."""
     await session.flush()  # the caller's status change must be visible to the queries below
     groups = await _groups(session, book_ids)
-    library = await session.get(LibrarySettings, SETTINGS_ROW_ID)
-    hold_hours = library.hold_hours if library is not None else 0
+    hold_hours = (await get_library_settings(session)).hold_hours
     if hold_hours > 0:
         return await _offer_holds(session, groups, timedelta(hours=hold_hours))
     available = await available_groups(session, groups)

@@ -11,16 +11,15 @@ import uuid
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Book, Order, OrderItem, ReadingListEntry, book_tags
-from app.models.enums import OrderStatus
+from app.models import Book, ReadingListEntry, book_tags
 from app.repositories.books import BookFilters, copy_group_key
+from app.repositories.loans import ORDERED, loans
 from app.schemas.book import BookRead, BookSort
 from app.services import books as books_service
 
 MIN_READERS = 2
 MAX_SUGGESTIONS = 6
 MAX_FOR_READER = 8
-_BORROWED = (OrderStatus.CONFIRMED, OrderStatus.RETURNED)
 
 
 async def _ranked(session: AsyncSession, ranking: list[uuid.UUID]) -> list[BookRead]:
@@ -43,22 +42,21 @@ async def also_borrowed(session: AsyncSession, book_id: uuid.UUID) -> list[BookR
     """Titles most often borrowed by the readers who borrowed this one."""
     book = await books_service.get_book(session, book_id)
     group = copy_group_key()
+    of_book = loans(name="loans_of_book")
     readers_of_book = (
-        select(Order.user_id)
-        .join(OrderItem, OrderItem.order_id == Order.id)
-        .join(Book, Book.id == OrderItem.book_id)
-        .where(group == book.group_id, Order.status.in_(_BORROWED))
+        select(of_book.c.user_id)
+        .join(Book, Book.id == of_book.c.book_id)
+        .where(group == book.group_id)
     )
-    readers = func.count(func.distinct(Order.user_id))
+    loan = loans()
+    readers = func.count(func.distinct(loan.c.user_id))
     rows = (
         await session.execute(
             select(group, readers)
-            .select_from(OrderItem)
-            .join(Order, Order.id == OrderItem.order_id)
-            .join(Book, Book.id == OrderItem.book_id)
+            .select_from(loan)
+            .join(Book, Book.id == loan.c.book_id)
             .where(
-                Order.user_id.in_(readers_of_book),
-                Order.status.in_(_BORROWED),
+                loan.c.user_id.in_(readers_of_book),
                 group != book.group_id,
                 Book.is_active.is_(True),
             )
@@ -75,12 +73,12 @@ async def for_reader(session: AsyncSession, user_id: uuid.UUID) -> list[BookRead
     """Titles the reader has not borrowed or saved, ranked by how many of their borrowed and
     saved titles share each tag (newest first among equals)."""
     group = copy_group_key()
+    ordered = loans(ORDERED)
     borrowed = (
         select(group.label("grp"))
-        .select_from(OrderItem)
-        .join(Order, Order.id == OrderItem.order_id)
-        .join(Book, Book.id == OrderItem.book_id)
-        .where(Order.user_id == user_id, Order.status != OrderStatus.CANCELLED)
+        .select_from(ordered)
+        .join(Book, Book.id == ordered.c.book_id)
+        .where(ordered.c.user_id == user_id)
     )
     saved = (
         select(group.label("grp"))

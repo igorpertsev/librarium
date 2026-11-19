@@ -27,9 +27,9 @@ service modules are the only code that writes them.
 
 | Context | Type | Service modules (`backend/app/services/`) | Tables it owns |
 | --- | --- | --- | --- |
-| **Circulation** | core | `cart`, `orders`, `holds`, `waitlist`, `reservations`, `pickup`, `calendar` | `carts`, `cart_items`, `orders`, `order_items`, `book_holds`, `waitlist_entries`, `advance_reservations`, `pickup_points` |
+| **Circulation** | core | `cart`, `orders`, `holds`, `waitlist`, `reservations`, `pickup`, `calendar`, `desk` | `carts`, `cart_items`, `orders`, `order_items`, `book_holds`, `waitlist_entries`, `advance_reservations`, `pickup_points` |
 | **Catalog** | supporting | `catalog`, `books`, `book_import`, `duplicates`, `covers`, `translations`, `translation_lookup`, `tag_suggestions`, `openlibrary`, `media_storage` | `books` (title fields), `series`, `tags`, `book_tags`, `book_translations` |
-| **Inventory** | supporting | `stocktaking`, `desk` | `books` (copy fields), `stocktakes`, `stocktake_counts` |
+| **Inventory** | supporting | `stocktaking` | `books` (copy fields), `stocktakes`, `stocktake_counts` |
 | **Identity & Access** | generic | `auth`, `mfa`, `passkeys`, `oauth`, `password_reset`, `account`, `users` | `users` (credentials), `user_identities`, `refresh_tokens`, `passkeys` |
 | **Members & Family** | supporting | `family` | `users` (profile, contacts), `child_profiles` |
 | **Library Policy** | supporting | `library_settings` | `library_settings` |
@@ -39,21 +39,37 @@ service modules are the only code that writes them.
 | **Acquisitions** | supporting | `purchases` | `purchase_requests`, `purchase_votes` |
 | **Reporting & Audit** | supporting | `reports`, `audit`, `integration_check` | `audit_events` |
 
-Repositories and events belong to contexts too: `repositories/orders.py` and
-`repositories/availability.py` to Circulation, `repositories/books.py` to Catalog,
-`repositories/users.py` to Identity, and `events/<context>.py` to the context that publishes them.
+Repositories and events belong to contexts too: `repositories/orders.py`,
+`repositories/availability.py` and `repositories/loans.py` to Circulation, `repositories/books.py`
+to Catalog, `repositories/library_settings.py` to Library Policy, `repositories/users.py` to
+Identity, and `events/<context>.py` to the context that publishes them. The scan desk (`desk`)
+belongs to Circulation: it hands orders over and takes them back. Inventory only prints the labels
+it scans.
 
 A new service module or table is added to this table in the same pull request, and to `CONTEXTS`
 in `backend/tests/test_architecture.py`; that test fails while a module belongs to no context. If
 it doesn't fit any context, discuss it first: either a context is missing, or the module is doing
 two jobs.
 
-### R2. A context reads other contexts through their services, not their tables (MUST for new code)
+### R2. A context reads other contexts through their services, not their tables (MUST, checked by `tests/test_architecture.py`)
 
-Code in one context may call another context's service functions. It must not import another
-context's models to query or change them, apart from the shared kernel (R4). When a context needs
-another's data in a new shape, add a function to the owner's service module (for example "loan
-history for a reader" in Circulation) and call that.
+Code in one context may call another context's service functions and published queries. It must
+not import another context's models to query or change them, apart from the shared kernel (R4).
+When a context needs another's data in a new shape, add a function or a published query to the
+owner and call that. Published queries so far:
+
+| Owner | Module | What it answers |
+| --- | --- | --- |
+| Circulation | `repositories/loans.py` | Who borrowed which copy and when (`loans()`, with `BORROWED` and `ORDERED`), readers' current loans, order numbers |
+| Circulation | `repositories/availability.py` | Whether a copy can be lent and when it is back |
+| Library Policy | `repositories/library_settings.py` | Rules as SQL expressions (the loan period) |
+
+**Reporting may read every context's tables, read-only.** Reports and the activity log aggregate
+across contexts by nature; moving each aggregation into its owner would only relocate it. Reporting
+never writes another context's tables.
+
+The architecture test fails when a module imports another context's tables and is not in its list
+of known exceptions, and also when an exception has been fixed but is still listed.
 
 *Why:* when six contexts query `order_items` directly, renaming one of its columns touches all of
 them. A function in the owner's module is one place to change.
@@ -423,10 +439,10 @@ Existing violations, largest first. Fix one when you work in that area; never ad
 | Rule | Where | Refactoring |
 | --- | --- | --- |
 | R5 | `books` is both title and copy; titles exist only as `copy_group_id` (13 uses in services) | Extract Specialized Table + Extract Specialized Anemic Entity (`titles`, `copies`) |
-| R2 | Engagement reads `Order` and `OrderItem` directly (8 imports: `reviews`, `reading_log`, `series_reading`, `recommendations`) | Extract Specialized Service: loan-history functions in Circulation |
 | R2 | Identity's `account.py` imports 12 models from 5 other contexts to export and delete a member | Replace Method Call with Domain Event (`MemberDeleted`); each context exports and erases its own data |
-| R2 | Notifications reads `Order`, `BookHold` and `BookTranslation` to word messages | Events carry what the message needs (R6) |
-| R2 | Reporting reads `Order`, `OrderItem` and `WaitlistEntry`; Inventory's `desk.py` reads `Order` and `BookHold` | Extract Specialized Service (read functions in Circulation) |
+| R2 | Notifications reads `Order`, `BookHold` and `BookTranslation` to word messages (`notifications.py`, `inbox.py`) | Events carry what the message needs (R6) |
+| R2 | `challenges.py` joins `ChildProfile` for leaderboard names; `recommendations.py` weighs tags through `book_tags` | Published queries in Members and Catalog |
+| R2 | `orders.py` imports `LibrarySettings` to annotate a parameter | A type exported by Library Policy's service |
 | R4, R5 | `users` mixes credentials, profile, contacts, Telegram chat and calendar token | Extract Specialized Table when Members or Notifications change |
 | R4 | `library_settings` holds Circulation rules, `require_staff_mfa` (Identity) and `pick_group_id` (Curation) | Move each setting to its owner |
 | L4 | 11 direct `.status =` assignments in `orders`, `reservations`, `purchases`, `books`, `notifications` | Replace Setter, then Remove Setter |

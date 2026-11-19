@@ -14,12 +14,12 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError, PermissionDeniedError
-from app.models import Book, Order, OrderItem, Review, User
-from app.models.enums import OrderStatus, ReviewStatus
+from app.models import Book, Review, User
+from app.models.enums import ReviewStatus
 from app.repositories.books import copy_group_key
+from app.repositories.loans import loans
 from app.services import books as books_service
 
-_BORROWED = (OrderStatus.CONFIRMED, OrderStatus.RETURNED)
 MAX_PUBLIC = 50
 
 
@@ -90,11 +90,11 @@ async def summary(session: AsyncSession, book_id: uuid.UUID) -> Summary:
 
 
 async def _borrowed(session: AsyncSession, user: User, group: uuid.UUID) -> bool:
+    loan = loans()
     found = await session.scalar(
-        select(OrderItem.id)
-        .join(Order, Order.id == OrderItem.order_id)
-        .join(Book, Book.id == OrderItem.book_id)
-        .where(Order.user_id == user.id, Order.status.in_(_BORROWED), copy_group_key() == group)
+        select(loan.c.order_id)
+        .join(Book, Book.id == loan.c.book_id)
+        .where(loan.c.user_id == user.id, copy_group_key() == group)
         .limit(1)
     )
     return found is not None

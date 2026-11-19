@@ -1,6 +1,7 @@
 """Architecture rules that can be checked mechanically (see architecture-rules.md).
 
 R1: every service, repository and event module belongs to one bounded context.
+R2: a context queries only its own tables; Reporting may read any (read-only).
 R3: contexts depend on each other without cycles. When a context must make another one act, it
     publishes a domain event (app/events/) instead of calling it; when it needs to know
     something from a context downstream of it, it declares a port that the other context
@@ -26,8 +27,17 @@ APP = Path(app.__file__).parent
 # The context table of architecture-rules.md (R1). Add a new module here and there.
 CONTEXTS: dict[str, dict[str, set[str]]] = {
     "Circulation": {
-        "services": {"cart", "orders", "holds", "waitlist", "reservations", "pickup", "calendar"},
-        "repositories": {"orders", "availability"},
+        "services": {
+            "cart",
+            "orders",
+            "holds",
+            "waitlist",
+            "reservations",
+            "pickup",
+            "calendar",
+            "desk",
+        },
+        "repositories": {"orders", "availability", "loans"},
         "events": {"circulation"},
     },
     "Catalog": {
@@ -46,13 +56,13 @@ CONTEXTS: dict[str, dict[str, set[str]]] = {
         "repositories": {"books"},
         "events": {"catalog"},
     },
-    "Inventory": {"services": {"stocktaking", "desk"}},
+    "Inventory": {"services": {"stocktaking"}},
     "Identity": {
         "services": {"auth", "mfa", "passkeys", "oauth", "password_reset", "account", "users"},
         "repositories": {"users"},
     },
     "Members": {"services": {"family"}},
-    "Policy": {"services": {"library_settings"}},
+    "Policy": {"services": {"library_settings"}, "repositories": {"library_settings"}},
     "Notifications": {"services": {"notifications", "inbox", "telegram", "web_push"}},
     "Engagement": {
         "services": {
@@ -248,3 +258,69 @@ def test_every_published_event_has_a_subscriber() -> None:
     assert published
     unheard = [cls.__name__ for cls in published if not events.handlers_for(cls)]
     assert not unheard, f"Nothing subscribes to {unheard}: wire it in app.events.subscriptions"
+
+
+# R2: Reporting reads other contexts' tables by design (read-only reports and the activity log).
+READS_ALLOWED = {"Reporting"}
+
+# Remaining imports of another context's tables (module, table), to shrink, never to grow. When
+# you fix one, remove it here and from "Known exceptions" in architecture-rules.md.
+KNOWN_TABLE_READS = {
+    # Account export and erasure walk every context's tables (next: per-context handlers).
+    *{
+        ("services/account.py", name)
+        for name in (
+            "AdvanceReservation",
+            "BookHold",
+            "Cart",
+            "ChildProfile",
+            "Notification",
+            "Order",
+            "PurchaseRequest",
+            "PurchaseVote",
+            "ReadingListEntry",
+            "ReadingLogEntry",
+            "Review",
+            "WaitlistEntry",
+        )
+    },
+    # Notices are worded from the order, the hold and the book's translation.
+    ("services/notifications.py", "Order"),
+    ("services/notifications.py", "BookHold"),
+    ("services/notifications.py", "BookTranslation"),
+    ("services/inbox.py", "Order"),
+    # The leaderboard joins child names in SQL.
+    ("services/challenges.py", "ChildProfile"),
+    # Tag weights for "for you" are computed in SQL over the catalogue's tag links.
+    ("services/recommendations.py", "book_tags"),
+    # Type annotation of the settings passed to renewal_refusal().
+    ("services/orders.py", "LibrarySettings"),
+}
+
+
+def _table_reads() -> set[tuple[str, str]]:
+    owner, model_owner = _owner(), _model_owner()
+    reads = set()
+    for kind in KINDS:
+        for module in _modules(kind):
+            source = owner.get((kind, module))
+            if source is None or source in READS_ALLOWED:
+                continue
+            tree = ast.parse((APP / kind / f"{module}.py").read_text())
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom):
+                    for target_kind, name in _targets(node):
+                        if target_kind == "models" and model_owner.get(name) not in (None, source):
+                            reads.add((f"{kind}/{module}.py", name))
+    return reads
+
+
+def test_contexts_query_only_their_own_tables() -> None:
+    reads = _table_reads()
+    new = sorted(reads - KNOWN_TABLE_READS)
+    fixed = sorted(KNOWN_TABLE_READS - reads)
+    assert not new, (
+        "These modules import another context's tables; ask the owning context instead (its "
+        f"service functions, or a published query such as app.repositories.loans): {new}"
+    )
+    assert not fixed, f"Fixed, well done: remove from KNOWN_TABLE_READS and the rules: {fixed}"

@@ -9,8 +9,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError, ConflictError, NotFoundError
-from app.models import Order, OrderItem, User
-from app.models.enums import OrderStatus
+from app.models import User
+from app.repositories import loans as loans_repo
 from app.repositories.books import escape_like
 from app.repositories.users import get_user_by_email
 from app.schemas.user import (
@@ -77,38 +77,19 @@ async def list_users_with_loans(
     )
 
     loans: dict[uuid.UUID, list[ActiveLoan]] = defaultdict(list)
-    if users:
-        # One query for the whole page (no N+1): books handed over and not yet returned.
-        rows = await session.execute(
-            select(
-                Order.user_id,
-                Order.id,
-                Order.confirmed_at,
-                Order.due_date,
-                OrderItem.book_id,
-                OrderItem.title,
-                OrderItem.author,
-                OrderItem.cover_url,
+    # One query for the whole page (no N+1): books handed over and not yet returned.
+    for loan in await loans_repo.active_loans(session, [u.id for u in users]):
+        loans[loan.user_id].append(
+            ActiveLoan(
+                order_id=loan.order_id,
+                book_id=loan.book_id,
+                title=loan.title,
+                author=loan.author,
+                cover_url=loan.cover_url,
+                borrowed_at=loan.borrowed_at,
+                due_date=loan.due_date,
             )
-            .join(OrderItem, OrderItem.order_id == Order.id)
-            .where(
-                Order.user_id.in_([u.id for u in users]),
-                Order.status == OrderStatus.CONFIRMED,
-            )
-            .order_by(Order.due_date, OrderItem.position)
         )
-        for row in rows:
-            loans[row.user_id].append(
-                ActiveLoan(
-                    order_id=row.id,
-                    book_id=row.book_id,
-                    title=row.title,
-                    author=row.author,
-                    cover_url=row.cover_url,
-                    borrowed_at=row.confirmed_at,
-                    due_date=row.due_date,
-                )
-            )
 
     items = [
         AdminUserRead(

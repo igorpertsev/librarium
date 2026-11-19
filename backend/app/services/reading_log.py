@@ -14,9 +14,9 @@ from sqlalchemy import ColumnElement, String, cast, delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestError, NotFoundError
-from app.models import Book, Order, OrderItem, ReadingLogEntry, User
-from app.models.enums import OrderStatus
+from app.models import Book, ReadingLogEntry, User
 from app.repositories.books import BookFilters, copy_group_key
+from app.repositories.loans import loans
 from app.schemas.book import BookRead, BookSort
 from app.services import books as books_service
 from app.services import family
@@ -161,17 +161,14 @@ async def _books(session: AsyncSession, groups: list[uuid.UUID]) -> dict[uuid.UU
 async def _borrowed_not_logged(
     session: AsyncSession, user: User, logged: set[uuid.UUID]
 ) -> list[uuid.UUID]:
+    loan = loans()
     rows = (
         await session.execute(
-            select(copy_group_key(), func.max(Order.created_at))
-            .join(OrderItem, OrderItem.book_id == Book.id)
-            .join(Order, Order.id == OrderItem.order_id)
-            .where(
-                Order.user_id == user.id,
-                Order.status.in_([OrderStatus.CONFIRMED, OrderStatus.RETURNED]),
-            )
+            select(copy_group_key(), func.max(loan.c.ordered_at))
+            .join(loan, loan.c.book_id == Book.id)
+            .where(loan.c.user_id == user.id)
             .group_by(copy_group_key())
-            .order_by(func.max(Order.created_at).desc())
+            .order_by(func.max(loan.c.ordered_at).desc())
             .limit(MAX_SUGGESTIONS + len(logged))
         )
     ).all()

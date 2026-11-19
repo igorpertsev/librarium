@@ -17,7 +17,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import AuditEvent, Book, Order, User
+from app.models import AuditEvent, Book, User
+from app.repositories.loans import order_numbers
 
 SECRET_KEYS = {"password", "current_password", "new_password", "token", "refresh_token", "secret"}
 MAX_TEXT = 300
@@ -114,9 +115,7 @@ async def _labels(session: AsyncSession, events: list[AuditEvent]) -> dict[uuid.
         select(Book.id, Book.title).where(Book.id.in_(ids))
     ):
         labels[book_id] = title
-    for order_id, number in await session.execute(
-        select(Order.id, Order.number).where(Order.id.in_(ids))
-    ):
+    for order_id, number in (await order_numbers(session, ids)).items():
         labels[order_id] = f"#{number}"
     for user_id, email in await session.execute(
         select(User.id, User.email).where(User.id.in_(ids))
