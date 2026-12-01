@@ -32,6 +32,7 @@ from app.core.personal_data import PersonalDataHolder, Sections
 from app.events.acquisitions import PurchaseAdded
 from app.events.circulation import (
     BookAvailableToWaitingReaders,
+    DueDateChanged,
     HoldOffered,
     LoanRenewed,
     OrderPlaced,
@@ -158,10 +159,19 @@ async def on_order_status_changed(session: AsyncSession, event: OrderStatusChang
 
 
 async def on_loan_renewed(session: AsyncSession, event: LoanRenewed) -> None:
-    """Reminders for the old due date are dropped, so new ones are sent for the new date."""
+    await _drop_due_reminders(session, event.order_id)
+
+
+async def on_due_date_changed(session: AsyncSession, event: DueDateChanged) -> None:
+    await _drop_due_reminders(session, event.order_id)
+
+
+async def _drop_due_reminders(session: AsyncSession, order_id: uuid.UUID) -> None:
+    """Reminders for the old due date are dropped, so new ones are sent for the new date
+    (the queue keeps one reminder of each kind per order)."""
     await session.execute(
         delete(Notification).where(
-            Notification.order_id == event.order_id,
+            Notification.order_id == order_id,
             Notification.kind.in_([NotificationKind.DUE_SOON, NotificationKind.OVERDUE]),
         )
     )

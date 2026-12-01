@@ -137,3 +137,38 @@ async def test_extending_a_loan_resets_its_due_date_reminders(
         ).all()
     assert NotificationKind.DUE_SOON not in kinds
     assert NotificationKind.ORDER_CONFIRMED in kinds  # other emails are kept
+
+
+async def test_a_new_due_date_from_the_library_resets_the_reminders(
+    app: FastAPI, customer: ApiUser, admin: ApiUser, create_book: CreateBook, set_batch: SetBatch
+) -> None:
+    order = await _borrowed_order(customer, admin, create_book, set_batch)
+    order_id = uuid.UUID(order["id"])
+    async with app.state.db.sessionmaker() as session:
+        for kind in (NotificationKind.DUE_SOON, NotificationKind.OVERDUE):
+            await notifications.enqueue(
+                session, order_id=order_id, user_id=uuid.UUID(customer.id), kind=kind
+            )
+        await session.commit()
+
+    new_due = (date.fromisoformat(order["due_date"]) + timedelta(days=10)).isoformat()
+    response = await admin.patch(
+        f"{API}/admin/orders/{order['id']}/due-date", json={"due_date": new_due}
+    )
+    assert response.status_code == 200, response.text
+
+    async with app.state.db.sessionmaker() as session:
+        kinds = set(
+            (
+                await session.scalars(
+                    select(Notification.kind).where(Notification.order_id == order_id)
+                )
+            ).all()
+        )
+        # Reminders for the old date are gone, so the new date gets its own.
+        assert kinds.isdisjoint({NotificationKind.DUE_SOON, NotificationKind.OVERDUE})
+        assert NotificationKind.ORDER_CONFIRMED in kinds
+        queued = await notifications.queue_reminders(
+            session, today=date.fromisoformat(new_due), due_soon_days=2
+        )
+        assert queued == 1

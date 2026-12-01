@@ -34,6 +34,13 @@ class LoanRenewed(DomainEvent):
 
 
 @dataclass(frozen=True, slots=True)
+class DueDateChanged(DomainEvent):
+    """The library set a new due date for a loan."""
+
+    order_id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True)
 class BookAvailableToWaitingReaders(DomainEvent):
     """Readers waiting for a title were taken off the waiting list because a copy is free
     (libraries without holds: everybody waiting is told, the first to order gets it)."""

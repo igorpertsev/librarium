@@ -12,6 +12,7 @@ from app.events.acquisitions import PurchaseAdded
 from app.events.catalog import CopiesMarkedAvailable, CopiesWithdrawn
 from app.events.circulation import (
     BookAvailableToWaitingReaders,
+    DueDateChanged,
     HoldOffered,
     LoanRenewed,
     OrderPlaced,
@@ -30,6 +31,7 @@ def register() -> None:
     events.subscribe(OrderPlaced, notifications.on_order_placed)
     events.subscribe(OrderStatusChanged, notifications.on_order_status_changed)
     events.subscribe(LoanRenewed, notifications.on_loan_renewed)
+    events.subscribe(DueDateChanged, notifications.on_due_date_changed)
     events.subscribe(
         BookAvailableToWaitingReaders, notifications.on_book_available_to_waiting_readers
     )

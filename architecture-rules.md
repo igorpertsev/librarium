@@ -155,7 +155,7 @@ need, so they don't read the producer's tables to fill gaps.
 | Published by | Events |
 | --- | --- |
 | Catalog | `CopiesWithdrawn`, `CopiesMarkedAvailable` |
-| Circulation | `OrderPlaced`, `OrderStatusChanged`, `LoanRenewed`, `BookAvailableToWaitingReaders`, `HoldOffered`, `ReservationReady` |
+| Circulation | `OrderPlaced`, `OrderStatusChanged`, `LoanRenewed`, `DueDateChanged`, `BookAvailableToWaitingReaders`, `HoldOffered`, `ReservationReady` |
 | Acquisitions | `PurchaseAdded` |
 
 Events are not stored. The notices they lead to are stored already, as rows the notifier delivers

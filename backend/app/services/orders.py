@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import events
 from app.core.exceptions import BadRequestError, BookUnavailableError, ConflictError, NotFoundError
-from app.events.circulation import LoanRenewed, OrderPlaced, OrderStatusChanged
+from app.events.circulation import DueDateChanged, LoanRenewed, OrderPlaced, OrderStatusChanged
 from app.models import Book, Cart, CartItem, LibrarySettings, Order, OrderItem, User
 from app.models.enums import (
     ACTIVE_ORDER_STATUSES,
@@ -334,6 +334,7 @@ async def change_due_date(session: AsyncSession, order_id: uuid.UUID, due_date: 
             "The due date cannot be before the order date", code="INVALID_DUE_DATE"
         )
     order.due_date = due_date
+    await events.publish(session, DueDateChanged(order_id=order.id))
     await session.commit()
     return await get_order(session, order_id)
 
