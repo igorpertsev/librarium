@@ -284,3 +284,16 @@ async def test_cors_allows_only_configured_origins(client: AsyncClient) -> None:
         f"{API}/auth/login", headers={"Origin": "https://evil.example", **preflight}
     )
     assert "access-control-allow-origin" not in denied.headers
+
+
+async def test_a_language_tag_longer_than_the_column_is_refused_not_a_server_error(
+    admin: ApiUser,
+) -> None:
+    """Found by the API fuzzer: the tag pattern allowed tags longer than books.language."""
+    book = {"title": "Dune", "author": "Frank Herbert", "category": "fiction"}
+    too_long = await admin.post(
+        f"{ADMIN}/books", json={**book, "language": "lw-Lqxv0-siWgGf-7u050Gg-DC"}
+    )
+    assert too_long.status_code == 422, too_long.text
+    regional = await admin.post(f"{ADMIN}/books", json={**book, "language": "zh-Hant-TW"})
+    assert regional.status_code == 201, regional.text

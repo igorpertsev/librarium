@@ -87,7 +87,10 @@ ImageUrlStr = Annotated[
 OptionalImageUrlStr = Annotated[ImageUrlStr | None, BeforeValidator(_blank_to_none)]
 _Isbn = Annotated[str, StringConstraints(pattern=r"^[0-9Xx][0-9Xx\- ]{8,30}$")]
 Isbn = Annotated[_Isbn | None, BeforeValidator(_blank_to_none)]
-_Language = Annotated[str, StringConstraints(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")]
+# A BCP 47 language tag ("en", "zh-Hant-TW"); at most 16 characters, like books.language.
+_Language = Annotated[
+    str, StringConstraints(max_length=16, pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
+]
 LanguageCode = Annotated[_Language | None, BeforeValidator(_blank_to_none)]
 CurrencyCode = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Z]{3}$")]
 
