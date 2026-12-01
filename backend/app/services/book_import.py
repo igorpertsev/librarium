@@ -16,6 +16,7 @@ from typing import Any
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.isbn import isbn_key
 from app.schemas.book import BookCreate
 from app.services import catalog, duplicates
 from app.services.books import new_book
@@ -150,13 +151,13 @@ async def _warn_about_duplicates(
 ) -> None:
     by_isbn, by_name = await duplicates.existing_keys(
         session,
-        [key for _, book in books if (key := duplicates.isbn_key(book.isbn))],
+        [key for _, book in books if (key := isbn_key(book.isbn))],
         [names for _, book in books if (names := duplicates.name_key(book.title, book.author))],
     )
     seen_isbn: dict[str, int] = {}
     seen_name: dict[tuple[str, str], int] = {}
     for line, book in books:
-        key = duplicates.isbn_key(book.isbn)
+        key = isbn_key(book.isbn)
         names = duplicates.name_key(book.title, book.author)
         existing = (by_isbn.get(key) if key else None) or (by_name.get(names) if names else None)
         if existing:

@@ -8,7 +8,6 @@ or title and author) and tells everyone who voted.
 
 from __future__ import annotations
 
-import re
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -20,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import events
 from app.core.exceptions import ConflictError, NotFoundError
+from app.core.isbn import isbn_key, isbn_key_sql
 from app.core.personal_data import PersonalDataHolder, Sections
 from app.events.acquisitions import PurchaseAdded
 from app.models import Book, PurchaseRequest, PurchaseVote, User
@@ -27,11 +27,6 @@ from app.models.enums import PurchaseStatus
 
 MAX_OPEN_PER_READER = 10
 ACTIVE = (PurchaseStatus.OPEN, PurchaseStatus.ORDERED)
-
-
-def _isbn(value: str | None) -> str | None:
-    digits = re.sub(r"[^0-9Xx]", "", value or "").upper()
-    return digits or None
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,9 +53,7 @@ def _catalogue_match(title: str, author: str, isbn: str | None) -> Select[uuid.U
     by_title = (func.lower(Book.title) == title.strip().lower()) & (
         func.lower(Book.author) == author.strip().lower()
     )
-    by_isbn = (
-        func.upper(func.regexp_replace(Book.isbn, "[^0-9Xx]", "", "g")) == isbn if isbn else None
-    )
+    by_isbn = isbn_key_sql(Book.isbn) == isbn if isbn else None
     condition = or_(by_title, by_isbn) if by_isbn is not None else by_title
     return select(Book.id).where(Book.is_active.is_(True), condition).limit(1)
 
@@ -166,7 +159,7 @@ async def suggest(
     note: str | None,
 ) -> tuple[RequestView, bool]:
     """Create a suggestion (or vote for the same one); returns it and whether it was new."""
-    isbn = _isbn(isbn)
+    isbn = isbn_key(isbn)
     in_catalogue = await session.scalar(_catalogue_match(title, author, isbn))
     if in_catalogue is not None:
         raise ConflictError(

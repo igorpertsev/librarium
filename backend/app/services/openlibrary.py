@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 
 from app.core.exceptions import AppError, NotFoundError
+from app.core.isbn import Isbn
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +71,6 @@ def parse_series_text(text: str) -> tuple[str, float | None]:
     return text.strip(), None
 
 
-def normalize_isbn(value: str) -> str | None:
-    compact = re.sub(r"[\s-]", "", value).upper()
-    return compact if re.fullmatch(r"\d{9}[\dX]|\d{13}", compact) else None
-
-
 def _text(value: Any) -> str | None:
     """Open Library descriptions are either a string or {"type": ..., "value": ...}."""
     if isinstance(value, dict):
@@ -105,10 +101,10 @@ class OpenLibraryClient:
             raise LookupUnavailableError from exc
 
     async def lookup(self, isbn: str) -> BookDetails:
-        normalized = normalize_isbn(isbn)
-        if normalized is None:
+        valid = Isbn.strict(isbn)
+        if valid is None:
             raise NotFoundError("Not a valid ISBN-10 or ISBN-13", code="ISBN_NOT_FOUND")
-        edition = await self._get_json(f"/isbn/{normalized}.json")
+        edition = await self._get_json(f"/isbn/{valid}.json")
         if not isinstance(edition, dict) or not _text(edition.get("title")):
             raise NotFoundError("No book found for this ISBN", code="ISBN_NOT_FOUND")
 
@@ -150,7 +146,7 @@ class OpenLibraryClient:
             series_key=series_key,
             series_position=series_position,
             subjects=tuple(dict.fromkeys(subjects))[:200],
-            isbn=normalized,
+            isbn=valid.digits,
             title=str(_text(edition.get("title"))),
             author=", ".join(authors) or None,
             description=description[:5000] if description else None,
@@ -161,10 +157,10 @@ class OpenLibraryClient:
 
     async def work_key(self, isbn: str) -> str | None:
         """Open Library ID of the work an edition belongs to ("OL82563W"), if known."""
-        normalized = normalize_isbn(isbn)
-        if normalized is None:
+        valid = Isbn.strict(isbn)
+        if valid is None:
             return None
-        edition = await self._get_json(f"/isbn/{normalized}.json")
+        edition = await self._get_json(f"/isbn/{valid}.json")
         works = edition.get("works") if isinstance(edition, dict) else None
         key = works[0].get("key") if works and isinstance(works[0], dict) else None
         match = _WORK_KEY.match(key) if isinstance(key, str) else None

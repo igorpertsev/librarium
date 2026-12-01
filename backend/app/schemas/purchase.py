@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-import re
 import uuid
 from datetime import datetime
 from typing import ClassVar
 
 from pydantic import Field, field_validator
 
+from app.core.isbn import Isbn as IsbnValue
 from app.models.enums import PurchaseStatus
 from app.schemas.common import ApiModel, PatchModel, RequestModel
 from app.schemas.types import AuthorName, Isbn, OptionalNote, Title
@@ -23,10 +23,10 @@ class PurchaseRequestCreate(RequestModel):
     def _ten_or_thirteen_digits(cls, value: str | None) -> str | None:
         if value is None:
             return None
-        digits = re.sub(r"[^0-9Xx]", "", value).upper()
-        if len(digits) not in (10, 13):
+        isbn = IsbnValue.from_text(value)
+        if isbn is None or len(isbn.digits) not in (10, 13):
             raise ValueError("An ISBN has 10 or 13 digits")
-        return digits
+        return isbn.digits
 
 
 class PurchaseRequestRead(ApiModel):

@@ -289,7 +289,7 @@ and accept it at the API through a Pydantic type.
 
 | Value | Today | Why it matters |
 | --- | --- | --- |
-| **ISBN** | `str`, cleaned up in four places: `openlibrary.normalize_isbn`, `stocktaking.normalize_isbn`, `duplicates.isbn_key`, `purchases._isbn` (plus `src/app/utils/isbn.ts`) | Four versions of the cleanup can disagree, so the same book may not match itself across stocktake, duplicates and suggestions |
+| **ISBN** | Done: `app/core/isbn.py`. `Isbn.from_text()` (lenient), `Isbn.strict()` (only a real ISBN-10/13), `isbn_key_sql()` (the same clean-up in SQL, checked against the Python one in `tests/test_isbn.py`). Books still store the ISBN as typed. | It replaced six Python and three SQL copies that could disagree; the web app keeps its own in `src/app/utils/isbn.ts` |
 | **Money** | `Decimal` amount and a separate `currency` string, on `orders` and `order_items` | Amount and currency must travel together; totals add only within one currency |
 | **Age range** | `str` on `books` and `order_items` | Validated and compared in several places for the child-profile filter |
 | **Copy group (title id)** | bare `UUID` in four tables | A typed id stops a copy id being passed where a title id is expected |
@@ -472,7 +472,7 @@ Existing violations, largest first. Fix one when you work in that area; never ad
 | R2 | `orders.py` imports `LibrarySettings` to annotate a parameter | A type exported by Library Policy's service |
 | R4, R5 | `users` mixes credentials, profile, contacts, Telegram chat and calendar token | Extract Specialized Table when Members or Notifications change |
 | R4 | `library_settings` holds Circulation rules, `require_staff_mfa` (Identity) and `pick_group_id` (Curation) | Move each setting to its owner |
-| L6 | ISBN cleanup implemented four times; money as a bare amount plus currency | Replace Primitive with Value Object |
+| L6 | Money as a bare amount plus a separate currency; age range and copy-group id as bare values | Replace Primitive with Value Object |
 | L7 | `Book` (a copy), `CONFIRMED` (handed over), `reservation_active`, `pick` | Enforce Ubiquitous Language |
 | L1 | `/users/me` (33 endpoints, 14 service modules, 5 contexts) and `/admin` (67 endpoints, 20 modules, 10 contexts) live in one router file each | Split into one router per context under the same URL prefixes |
 

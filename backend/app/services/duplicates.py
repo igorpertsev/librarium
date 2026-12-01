@@ -3,13 +3,13 @@ ignored), or the same title and author (any case). Used to warn before adding a 
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections.abc import Iterable
 
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.isbn import isbn_key, isbn_key_sql
 from app.models import Book
 from app.repositories.books import BookFilters, copy_group_key
 from app.schemas.book import BookRead, BookSort
@@ -18,19 +18,10 @@ from app.services import books as books_service
 MAX_MATCHES = 5
 
 
-def isbn_key(isbn: str | None) -> str | None:
-    key = re.sub(r"[^0-9X]", "", (isbn or "").upper())
-    return key or None
-
-
 def name_key(title: str | None, author: str | None) -> tuple[str, str] | None:
     if not title or not author or not title.strip() or not author.strip():
         return None
     return title.strip().lower(), author.strip().lower()
-
-
-def _book_isbn_key() -> ColumnElement[str]:
-    return func.regexp_replace(func.upper(Book.isbn), "[^0-9X]", "", "g")
 
 
 async def find(
@@ -39,7 +30,7 @@ async def find(
     """Titles in the library (one entry each, with copy counts) that match."""
     conditions: list[ColumnElement[bool]] = []
     if key := isbn_key(isbn):
-        conditions.append(_book_isbn_key() == key)
+        conditions.append(isbn_key_sql(Book.isbn) == key)
     if names := name_key(title, author):
         conditions.append(
             and_(func.lower(Book.title) == names[0], func.lower(Book.author) == names[1])
@@ -76,12 +67,12 @@ async def existing_keys(
         return by_isbn, by_name
     wanted: list[ColumnElement[bool]] = []
     if isbn_set:
-        wanted.append(_book_isbn_key().in_(isbn_set))
+        wanted.append(isbn_key_sql(Book.isbn).in_(isbn_set))
     if name_set:
         wanted.append(func.lower(Book.title).in_({title for title, _ in name_set}))
     rows = (
         await session.execute(
-            select(Book.id, Book.title, Book.author, _book_isbn_key()).where(
+            select(Book.id, Book.title, Book.author, isbn_key_sql(Book.isbn)).where(
                 Book.is_active.is_(True), or_(*wanted)
             )
         )
@@ -95,10 +86,10 @@ async def existing_keys(
     return by_isbn, by_name
     rows = (
         await session.execute(
-            select(Book.id, Book.title, Book.author, _book_isbn_key()).where(
+            select(Book.id, Book.title, Book.author, isbn_key_sql(Book.isbn)).where(
                 Book.is_active.is_(True),
                 or_(
-                    _book_isbn_key().in_(isbn_set) if isbn_set else False,
+                    isbn_key_sql(Book.isbn).in_(isbn_set) if isbn_set else False,
                     func.lower(Book.title).in_({title for title, _ in name_set})
                     if name_set
                     else False,

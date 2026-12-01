@@ -9,7 +9,6 @@ Finishing can mark the missing copies "not available", with a note.
 
 from __future__ import annotations
 
-import re
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -20,16 +19,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError
+from app.core.isbn import Isbn, isbn_key_sql
 from app.models import Book, Stocktake, StocktakeCount, User
 from app.models.enums import BookStatus
 from app.repositories.availability import active_reservation_exists
 from app.repositories.books import copy_group_key
-
-ISBN_CHARS = re.compile(r"[^0-9Xx]")
-
-
-def normalize_isbn(value: str) -> str:
-    return ISBN_CHARS.sub("", value).upper()
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,15 +140,16 @@ async def _expected(session: AsyncSession, group: uuid.UUID) -> int:
 
 async def scan(session: AsyncSession, stocktake_id: uuid.UUID, raw_isbn: str) -> ScanResult:
     await _open(session, stocktake_id)
-    isbn = normalize_isbn(raw_isbn)
-    if len(isbn) not in (10, 13):
+    scanned = Isbn.from_text(raw_isbn)
+    if scanned is None or not scanned.is_well_formed:
         raise BadRequestError("That is not an ISBN", code="INVALID_ISBN")
+    isbn = scanned.digits
     row = (
         await session.execute(
             select(copy_group_key(), Book.title)
             .where(
                 Book.is_active.is_(True),
-                func.upper(func.regexp_replace(Book.isbn, "[^0-9Xx]", "", "g")) == isbn,
+                isbn_key_sql(Book.isbn) == isbn,
             )
             .order_by(Book.created_at)
             .limit(1)

@@ -5,7 +5,6 @@ Availability comes from Circulation through the ``Availability`` port below.
 
 from __future__ import annotations
 
-import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -28,6 +27,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from app.core.isbn import isbn_key, isbn_key_sql
 from app.models import Book, BookTranslation, Series, Tag, book_tags
 from app.models.enums import BookCategory, BookStatus, CopyCondition, TranslationSource
 from app.schemas.book import BookSort, QualityIssue
@@ -153,9 +153,9 @@ def search_condition(text: str) -> ColumnElement[bool]:
             )
         )
     )
-    digits = re.sub(r"[^0-9Xx]", "", text)
+    digits = isbn_key(text) or ""
     if len(digits) >= 4 and len(digits) >= len(text.replace(" ", "")) - 4:  # looks like an ISBN
-        clauses.append(func.regexp_replace(Book.isbn, "[^0-9Xx]", "", "g").ilike(f"%{digits}%"))
+        clauses.append(isbn_key_sql(Book.isbn).ilike(f"%{digits}%"))
     return or_(*clauses)
 
 
