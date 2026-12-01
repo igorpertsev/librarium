@@ -14,11 +14,13 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import Select, delete, func, or_, select
+from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import events
 from app.core.exceptions import ConflictError, NotFoundError
+from app.core.personal_data import PersonalDataHolder, Sections
 from app.events.acquisitions import PurchaseAdded
 from app.models import Book, PurchaseRequest, PurchaseVote, User
 from app.models.enums import PurchaseStatus
@@ -244,3 +246,40 @@ async def update(
         request.status = status
     await session.commit()
     return await _view(session, staff, request)
+
+
+# --- The reader's personal data (account download and deletion) ---
+
+
+async def export_personal_data(session: AsyncSession, user: User) -> Sections:
+    voted = (
+        await session.execute(
+            select(PurchaseRequest.title, PurchaseRequest.author, PurchaseRequest.status)
+            .join(PurchaseVote, PurchaseVote.request_id == PurchaseRequest.id)
+            .where(PurchaseVote.user_id == user.id)
+        )
+    ).all()
+    return {
+        "purchase_votes": [
+            {"title": title, "author": author, "status": status.value}
+            for title, author, status in voted
+        ]
+    }
+
+
+async def erase_personal_data(session: AsyncSession, user: User) -> None:
+    """Votes go; suggestions stay (others voted for them) but no longer name the reader."""
+    await session.execute(delete(PurchaseVote).where(PurchaseVote.user_id == user.id))
+    await session.execute(
+        sql_update(PurchaseRequest)
+        .where(PurchaseRequest.created_by_id == user.id)
+        .values(created_by_id=None)
+    )
+
+
+HOLDER = PersonalDataHolder(
+    context="Acquisitions",
+    tables=frozenset({"purchase_votes", "purchase_requests"}),
+    export=export_personal_data,
+    erase=erase_personal_data,
+)

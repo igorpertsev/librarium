@@ -1,10 +1,10 @@
 """A reader's own data: download everything stored about them, or delete the account.
 
-Deleting keeps the orders (the library's lending records) but strips them of the reader's
-name and contacts, and anonymises the user row instead of removing it, because orders
-reference it. Everything else that is personal (sessions, cart, waiting list, reading list,
-reviews, holds, reservations, email queue) is deleted; held or set-aside copies go to the next
-reader in line.
+Every context that keeps data about the reader registers a holder (``app.core.personal_data``)
+that exports and erases its part; this module asks them all and handles Identity's own data:
+the profile, sessions and sign-in methods. Deleting keeps the orders (the library's lending
+records) without the reader's name and contacts, and anonymises the user row instead of
+removing it, because orders reference it.
 """
 
 from __future__ import annotations
@@ -13,103 +13,54 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
 
+from app.core import personal_data
 from app.core.exceptions import BadRequestError, ConflictError
+from app.core.personal_data import DELETED_NAME, anonymous_email
 from app.core.security import hash_password, verify_password
-from app.models import (
-    AdvanceReservation,
-    Book,
-    BookHold,
-    Cart,
-    ChildProfile,
-    Notification,
-    Order,
-    PurchaseRequest,
-    PurchaseVote,
-    ReadingListEntry,
-    ReadingLogEntry,
-    RefreshToken,
-    Review,
-    User,
-    WaitlistEntry,
-)
-from app.models.enums import ACTIVE_ORDER_STATUSES, UserRole
-from app.services import waitlist
+from app.models import Passkey, RefreshToken, User, UserIdentity
+from app.models.enums import UserRole
 
-DELETED_NAME = "Deleted user"
+__all__ = ["DELETED_NAME", "IDENTITY_TABLES", "delete_account", "export_data"]
+
+# Identity's own tables with the reader's data (the users row itself is anonymised).
+IDENTITY_TABLES = frozenset({"users", "refresh_tokens", "user_identities", "passkeys"})
+
+# Order of the sections in the download; sections a new holder adds come after these.
+SECTION_ORDER = (
+    "exported_at",
+    "profile",
+    "orders",
+    "waiting_list",
+    "want_to_read",
+    "children",
+    "purchase_votes",
+    "reading_log",
+    "reservations",
+    "reviews",
+    "challenges",
+    "emails",
+    "devices",
+    "sessions",
+    "sign_in",
+)
 
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
-async def export_data(session: AsyncSession, user: User) -> dict[str, Any]:
-    orders = (
-        await session.scalars(
-            select(Order)
-            .where(Order.user_id == user.id)
-            .options(selectinload(Order.items))
-            .order_by(Order.created_at)
-        )
-    ).all()
-    waiting = (
-        await session.execute(
-            select(Book.title, Book.author, WaitlistEntry.created_at)
-            .join(Book, Book.id == WaitlistEntry.book_id)
-            .where(WaitlistEntry.user_id == user.id)
-        )
-    ).all()
-    saved = (
-        await session.execute(
-            select(Book.title, Book.author, ReadingListEntry.created_at)
-            .join(Book, Book.id == ReadingListEntry.book_id)
-            .where(ReadingListEntry.user_id == user.id)
-        )
-    ).all()
-    children = (
-        await session.scalars(select(ChildProfile).where(ChildProfile.parent_id == user.id))
-    ).all()
-    suggested = (
-        await session.execute(
-            select(PurchaseRequest.title, PurchaseRequest.author, PurchaseRequest.status)
-            .join(PurchaseVote, PurchaseVote.request_id == PurchaseRequest.id)
-            .where(PurchaseVote.user_id == user.id)
-        )
-    ).all()
-    finished = (
-        await session.execute(
-            select(Book.title, Book.author, ReadingLogEntry.finished_on)
-            .join(Book, Book.id == ReadingLogEntry.book_id)
-            .where(ReadingLogEntry.user_id == user.id)
-            .order_by(ReadingLogEntry.finished_on)
-        )
-    ).all()
-    reserved = (
-        await session.execute(
-            select(Book.title, Book.author, AdvanceReservation.starts_on, AdvanceReservation.status)
-            .join(Book, Book.id == AdvanceReservation.book_id)
-            .where(AdvanceReservation.user_id == user.id)
-            .order_by(AdvanceReservation.starts_on)
-        )
-    ).all()
-    reviews = (
-        await session.execute(
-            select(Book.title, Review.rating, Review.text, Review.status, Review.created_at)
-            .join(Book, Book.id == Review.book_id)
-            .where(Review.user_id == user.id)
-        )
-    ).all()
-    emails = (
-        await session.scalars(select(Notification).where(Notification.user_id == user.id))
-    ).all()
-    sessions = (
+async def _identity_sections(session: AsyncSession, user: User) -> dict[str, Any]:
+    tokens = (
         await session.scalars(select(RefreshToken).where(RefreshToken.user_id == user.id))
     ).all()
+    linked = (
+        await session.scalars(select(UserIdentity).where(UserIdentity.user_id == user.id))
+    ).all()
+    passkeys = (await session.scalars(select(Passkey).where(Passkey.user_id == user.id))).all()
     return {
-        "exported_at": datetime.now(UTC).isoformat(),
         "profile": {
             "email": user.email,
             "full_name": user.full_name,
@@ -126,70 +77,6 @@ async def export_data(session: AsyncSession, user: User) -> dict[str, Any]:
             if user.preferred_language
             else None,
         },
-        "orders": [
-            {
-                "number": order.number,
-                "status": order.status.value,
-                "requested_at": _iso(order.created_at),
-                "confirmed_at": _iso(order.confirmed_at),
-                "returned_at": _iso(order.returned_at),
-                "cancelled_at": _iso(order.cancelled_at),
-                "due_date": order.due_date.isoformat(),
-                "renewals": order.renewal_count,
-                "total": f"{order.total_amount} {order.currency}",
-                "books": [
-                    {"title": item.title, "author": item.author, "isbn": item.isbn}
-                    for item in order.items
-                ],
-            }
-            for order in orders
-        ],
-        "waiting_list": [
-            {"title": title, "author": author, "since": _iso(since)}
-            for title, author, since in waiting
-        ],
-        "want_to_read": [
-            {"title": title, "author": author, "since": _iso(since)}
-            for title, author, since in saved
-        ],
-        "children": [{"name": c.name, "birth_year": c.birth_year} for c in children],
-        "purchase_votes": [
-            {"title": title, "author": author, "status": purchase_status.value}
-            for title, author, purchase_status in suggested
-        ],
-        "reading_log": [
-            {"title": title, "author": author, "finished_on": day.isoformat()}
-            for title, author, day in finished
-        ],
-        "reservations": [
-            {
-                "title": title,
-                "author": author,
-                "from": starts_on.isoformat(),
-                "status": reservation_status.value,
-            }
-            for title, author, starts_on, reservation_status in reserved
-        ],
-        "reviews": [
-            {
-                "title": title,
-                "rating": rating,
-                "text": text,
-                "status": review_status.value,
-                "written_at": _iso(written),
-            }
-            for title, rating, text, review_status, written in reviews
-        ],
-        "emails": [
-            {
-                "kind": email.kind.value,
-                "status": email.status.value,
-                "subject": email.subject,
-                "queued_at": _iso(email.created_at),
-                "sent_at": _iso(email.sent_at),
-            }
-            for email in emails
-        ],
         "sessions": [
             {
                 "signed_in_at": _iso(token.created_at),
@@ -198,9 +85,32 @@ async def export_data(session: AsyncSession, user: User) -> dict[str, Any]:
                 "browser": token.user_agent,
                 "ip_address": token.ip_address,
             }
-            for token in sessions
+            for token in tokens
         ],
+        "sign_in": {
+            "linked_accounts": [
+                {"provider": link.provider, "email": link.email, "linked_at": _iso(link.created_at)}
+                for link in linked
+            ],
+            "passkeys": [
+                {
+                    "name": key.name,
+                    "added_at": _iso(key.created_at),
+                    "last_used_at": _iso(key.last_used_at),
+                }
+                for key in passkeys
+            ],
+        },
     }
+
+
+async def export_data(session: AsyncSession, user: User) -> dict[str, Any]:
+    sections: dict[str, Any] = {"exported_at": datetime.now(UTC).isoformat()}
+    sections.update(await _identity_sections(session, user))
+    for holder in personal_data.holders():
+        sections.update(await holder.export(session, user))
+    order = {name: index for index, name in enumerate(SECTION_ORDER)}
+    return dict(sorted(sections.items(), key=lambda item: order.get(item[0], len(order))))
 
 
 async def delete_account(session: AsyncSession, user: User, password: str) -> None:
@@ -211,67 +121,26 @@ async def delete_account(session: AsyncSession, user: User, password: str) -> No
             "Library staff cannot delete their own account; ask an administrator",
             code="ADMIN_ACCOUNT",
         )
-    active = await session.scalar(
-        select(Order.id)
-        .where(Order.user_id == user.id, Order.status.in_(ACTIVE_ORDER_STATUSES))
-        .limit(1)
-    )
-    if active is not None:
-        raise ConflictError(
-            "Return or cancel your current orders before deleting the account",
-            code="ACTIVE_ORDERS",
-        )
+    holders = personal_data.holders()
+    for holder in holders:
+        if holder.check_erasable is not None:
+            await holder.check_erasable(session, user)
 
-    anonymous_email = f"deleted-{user.id}@deleted.invalid"
-    await session.execute(
-        update(Order)
-        .where(Order.user_id == user.id)
-        .values(
-            contact_name=DELETED_NAME,
-            contact_email=anonymous_email,
-            contact_whatsapp=None,
-            contact_telegram=None,
-            contact_instagram=None,
-            contact_phone=None,
-            contact_preferred_method=None,
-        )
-    )
-    released = (
-        await session.scalars(
-            delete(BookHold).where(BookHold.user_id == user.id).returning(BookHold.book_id)
-        )
-    ).all()
-    set_aside = (
-        await session.scalars(
-            delete(AdvanceReservation)
-            .where(AdvanceReservation.user_id == user.id)
-            .returning(AdvanceReservation.book_id)
-        )
-    ).all()
-    await session.execute(
-        update(PurchaseRequest)
-        .where(PurchaseRequest.created_by_id == user.id)
-        .values(created_by_id=None)
-    )
-    personal = (
-        PurchaseVote,
-        RefreshToken,
-        Notification,
-        WaitlistEntry,
-        ReadingListEntry,
-        ReadingLogEntry,
-        Review,
-        Cart,
-    )
-    for table in personal:
+    for holder in holders:
+        await holder.erase(session, user)
+    for table in (RefreshToken, UserIdentity, Passkey):
         await session.execute(delete(table).where(table.user_id == user.id))
-    await session.execute(delete(ChildProfile).where(ChildProfile.parent_id == user.id))
-    await waitlist.notify_waiting_readers(session, [*released, *set_aside])
-    user.email = anonymous_email
+    user.email = anonymous_email(user.id)
     user.full_name = DELETED_NAME
     user.whatsapp = user.telegram = user.instagram = user.phone = None
     user.telegram_chat_id = None
     user.telegram_link_code = None
+    user.telegram_link_expires_at = None
+    user.calendar_token_hash = None  # the private calendar link stops working
+    user.mfa_secret = user.mfa_pending_secret = None
+    user.mfa_enabled_at = None
+    user.mfa_last_step = None
+    user.mfa_recovery_hashes = []
     user.preferred_contact_method = None
     user.preferred_language = None
     user.password_hash = await hash_password(secrets.token_urlsafe(32))  # nobody knows it

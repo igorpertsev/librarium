@@ -197,6 +197,27 @@ If a second team joins, give it whole contexts (**Assign Bounded Context to Exis
 a layer such as "the frontend" or "the database". A layer team has to coordinate with everyone for
 every feature. Generic contexts (Identity, Notifications) are the first candidates to hand over.
 
+### R9. Each context exports and erases the reader's data it keeps (MUST, checked by `tests/test_architecture.py`)
+
+A reader can download everything stored about them and delete their account. Identity owns the
+account, but it doesn't know other contexts' tables. Instead, each context that keeps data about a
+reader registers a `PersonalDataHolder` (`app/core/personal_data.py`). The holder exports that
+context's sections of the download and erases or anonymises its rows. It can also refuse the
+deletion, as Circulation does while books are still out. `app/wiring.py` registers the holders
+in erasure order, and `services/account.py` asks them all and handles Identity's own tables.
+
+| Context | Holder | Tables |
+| --- | --- | --- |
+| Circulation | `services/borrower_records.py` | `orders` (kept, anonymised), `waitlist_entries`, `carts`, `book_holds`, `advance_reservations` |
+| Engagement | `services/reader_activity.py` | `reading_list_entries`, `reading_log_entries`, `reviews`, `challenge_entries` |
+| Members | `services/family.py` | `child_profiles` |
+| Acquisitions | `services/purchases.py` | `purchase_votes`, `purchase_requests` (kept, no longer naming the reader) |
+| Notifications | `services/notifications.py` | `notifications`, `push_subscriptions` |
+| Identity | `services/account.py` itself | `users` (anonymised), `refresh_tokens`, `user_identities`, `passkeys` |
+
+The architecture test fails when a table with a foreign key to `users` is in none of these and not
+in its short list of tables kept on purpose: the staff activity log and stocktakes.
+
 ---
 
 ## 2. Inside a context
@@ -439,7 +460,6 @@ Existing violations, largest first. Fix one when you work in that area; never ad
 | Rule | Where | Refactoring |
 | --- | --- | --- |
 | R5 | `books` is both title and copy; titles exist only as `copy_group_id` (13 uses in services) | Extract Specialized Table + Extract Specialized Anemic Entity (`titles`, `copies`) |
-| R2 | Identity's `account.py` imports 12 models from 5 other contexts to export and delete a member | Replace Method Call with Domain Event (`MemberDeleted`); each context exports and erases its own data |
 | R2 | Notifications reads `Order`, `BookHold` and `BookTranslation` to word messages (`notifications.py`, `inbox.py`) | Events carry what the message needs (R6) |
 | R2 | `challenges.py` joins `ChildProfile` for leaderboard names; `recommendations.py` weighs tags through `book_tags` | Published queries in Members and Catalog |
 | R2 | `orders.py` imports `LibrarySettings` to annotate a parameter | A type exported by Library Policy's service |

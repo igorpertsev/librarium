@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import ConflictError, NotFoundError
+from app.core.personal_data import PersonalDataHolder, Sections
 from app.models import ChildProfile, User
 
 MAX_CHILDREN = 6
@@ -67,3 +68,23 @@ async def remove_child(session: AsyncSession, user: User, child_id: uuid.UUID) -
     child = await child_of(session, user, child_id)
     await session.delete(child)
     await session.commit()
+
+
+# --- The reader's personal data (account download and deletion) ---
+
+
+async def export_personal_data(session: AsyncSession, user: User) -> Sections:
+    children = await list_children(session, user)
+    return {"children": [{"name": c.name, "birth_year": c.birth_year} for c in children]}
+
+
+async def erase_personal_data(session: AsyncSession, user: User) -> None:
+    await session.execute(delete(ChildProfile).where(ChildProfile.parent_id == user.id))
+
+
+HOLDER = PersonalDataHolder(
+    context="Members",
+    tables=frozenset({"child_profiles"}),
+    export=export_personal_data,
+    erase=erase_personal_data,
+)

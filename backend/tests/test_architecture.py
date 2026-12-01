@@ -18,8 +18,10 @@ from collections import defaultdict
 from pathlib import Path
 
 import app
-from app.core import events
+from app.core import events, personal_data
 from app.core.events import DomainEvent
+from app.models import Base
+from app.services import account
 from app.wiring import wire
 
 APP = Path(app.__file__).parent
@@ -36,6 +38,7 @@ CONTEXTS: dict[str, dict[str, set[str]]] = {
             "pickup",
             "calendar",
             "desk",
+            "borrower_records",
         },
         "repositories": {"orders", "availability", "loans"},
         "events": {"circulation"},
@@ -72,6 +75,7 @@ CONTEXTS: dict[str, dict[str, set[str]]] = {
             "challenges",
             "recommendations",
             "series_reading",
+            "reader_activity",
         }
     },
     "Curation": {"services": {"collections"}},
@@ -266,24 +270,6 @@ READS_ALLOWED = {"Reporting"}
 # Remaining imports of another context's tables (module, table), to shrink, never to grow. When
 # you fix one, remove it here and from "Known exceptions" in architecture-rules.md.
 KNOWN_TABLE_READS = {
-    # Account export and erasure walk every context's tables (next: per-context handlers).
-    *{
-        ("services/account.py", name)
-        for name in (
-            "AdvanceReservation",
-            "BookHold",
-            "Cart",
-            "ChildProfile",
-            "Notification",
-            "Order",
-            "PurchaseRequest",
-            "PurchaseVote",
-            "ReadingListEntry",
-            "ReadingLogEntry",
-            "Review",
-            "WaitlistEntry",
-        )
-    },
     # Notices are worded from the order, the hold and the book's translation.
     ("services/notifications.py", "Order"),
     ("services/notifications.py", "BookHold"),
@@ -324,3 +310,36 @@ def test_contexts_query_only_their_own_tables() -> None:
         f"service functions, or a published query such as app.repositories.loans): {new}"
     )
     assert not fixed, f"Fixed, well done: remove from KNOWN_TABLE_READS and the rules: {fixed}"
+
+
+# Tables that point at a reader but are kept when the account is deleted, and why.
+KEPT_ON_DELETION = {
+    "audit_events": "the staff activity log names who did what",
+    "stocktakes": "only staff start stocktakes",
+}
+
+
+def test_every_table_about_a_reader_is_exported_and_erased() -> None:
+    """A new table with a users foreign key must be held by its context's PersonalDataHolder
+    (or Identity's own tables), or be listed as kept on purpose."""
+    wire()
+    about_readers = {
+        table.name
+        for table in Base.metadata.tables.values()
+        for fk in table.foreign_keys
+        if fk.column.table.name == "users"
+    }
+    held: dict[str, str] = {}
+    for holder in personal_data.holders():
+        for table in holder.tables:
+            assert table not in held, f"{table} is held by {held[table]} and {holder.context}"
+            held[table] = holder.context
+    covered = set(held) | account.IDENTITY_TABLES | set(KEPT_ON_DELETION)
+    missing = sorted(about_readers - covered)
+    assert not missing, (
+        f"These tables keep data about a reader but no PersonalDataHolder exports or erases "
+        f"them: {missing}. Add them to their context's holder, or to KEPT_ON_DELETION with a "
+        f"reason."
+    )
+    unknown = sorted(set(held) - set(Base.metadata.tables))
+    assert not unknown, f"Holders name tables that do not exist: {unknown}"

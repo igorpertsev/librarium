@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import uuid
+from datetime import date
 from typing import Any
 
 from fastapi import FastAPI
 from sqlalchemy import select
 
-from app.models import Order, User
+from app.models import (
+    Challenge,
+    ChallengeEntry,
+    Order,
+    Passkey,
+    PushSubscription,
+    User,
+    UserIdentity,
+)
 from tests.conftest import API, PASSWORD, ApiUser, CreateBook, SetBatch, fill_cart, place_order
 
 
@@ -90,3 +100,56 @@ async def test_deleting_an_account_keeps_orders_without_personal_data(
     )
     assert refused.status_code == 409
     assert refused.json()["error"]["code"] == "ADMIN_ACCOUNT"
+
+
+async def test_sign_in_methods_devices_and_challenges_are_downloaded_and_erased(
+    app: FastAPI, customer: ApiUser
+) -> None:
+    user_id = uuid.UUID(customer.id)
+    async with app.state.db.sessionmaker() as session:
+        challenge = Challenge(
+            name_en="Summer reading", starts_on=date(2026, 6, 1), ends_on=date(2026, 8, 31), goal=5
+        )
+        session.add(challenge)
+        await session.flush()
+        session.add_all(
+            [
+                UserIdentity(
+                    provider="google", subject="g-123", user_id=user_id, email="r@gmail.example"
+                ),
+                Passkey(
+                    user_id=user_id,
+                    credential_id=b"cred",
+                    public_key=b"key",
+                    transports=["internal"],
+                    name="Phone",
+                ),
+                PushSubscription(
+                    user_id=user_id,
+                    endpoint="https://push.example/abc",
+                    p256dh="p",
+                    auth="a",
+                    user_agent="Firefox",
+                ),
+                ChallengeEntry(challenge_id=challenge.id, user_id=user_id),
+            ]
+        )
+        await session.commit()
+
+    data = (await customer.get(f"{API}/users/me/export")).json()
+    assert data["sign_in"]["linked_accounts"][0]["email"] == "r@gmail.example"
+    assert data["sign_in"]["passkeys"][0]["name"] == "Phone"
+    assert data["devices"][0]["browser"] == "Firefox"
+    assert data["challenges"][0]["challenge"] == "Summer reading"
+
+    deleted = await customer.client.request(
+        "DELETE", f"{API}/users/me", headers=customer.headers, json={"password": PASSWORD}
+    )
+    assert deleted.status_code == 204, deleted.text
+    async with app.state.db.sessionmaker() as session:
+        for table in (UserIdentity, Passkey, PushSubscription, ChallengeEntry):
+            left = await session.scalar(select(table).where(table.user_id == user_id))
+            assert left is None, f"{table.__tablename__} kept the deleted reader's data"
+        user = await session.get(User, user_id)
+        assert user is not None
+        assert (user.calendar_token_hash, user.mfa_secret) == (None, None)

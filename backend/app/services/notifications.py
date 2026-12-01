@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.core.exceptions import ConflictError
+from app.core.personal_data import PersonalDataHolder, Sections
 from app.events.acquisitions import PurchaseAdded
 from app.events.circulation import (
     BookAvailableToWaitingReaders,
@@ -737,3 +738,49 @@ def make_smtp_sender(settings: Settings) -> Sender | None:
         await asyncio.to_thread(send_sync, message)  # smtplib is blocking
 
     return send
+
+
+# --- The reader's personal data (account download and deletion) ---
+
+
+async def export_personal_data(session: AsyncSession, user: User) -> Sections:
+    notices = (
+        await session.scalars(select(Notification).where(Notification.user_id == user.id))
+    ).all()
+    devices = (
+        await session.scalars(select(PushSubscription).where(PushSubscription.user_id == user.id))
+    ).all()
+    return {
+        "emails": [
+            {
+                "kind": notice.kind.value,
+                "status": notice.status.value,
+                "subject": notice.subject,
+                "queued_at": notice.created_at.isoformat() if notice.created_at else None,
+                "sent_at": notice.sent_at.isoformat() if notice.sent_at else None,
+            }
+            for notice in notices
+        ],
+        "devices": [
+            {
+                "browser": device.user_agent,
+                "subscribed_at": device.created_at.isoformat(),
+                "last_alert_at": device.last_sent_at.isoformat() if device.last_sent_at else None,
+            }
+            for device in devices
+        ],
+    }
+
+
+async def erase_personal_data(session: AsyncSession, user: User) -> None:
+    """Queued notices and the reader's devices for push alerts."""
+    await session.execute(delete(Notification).where(Notification.user_id == user.id))
+    await session.execute(delete(PushSubscription).where(PushSubscription.user_id == user.id))
+
+
+HOLDER = PersonalDataHolder(
+    context="Notifications",
+    tables=frozenset({"notifications", "push_subscriptions"}),
+    export=export_personal_data,
+    erase=erase_personal_data,
+)
