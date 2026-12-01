@@ -111,6 +111,14 @@ services:
       context: ./backend
       target: runtime
     command: ["python", "-m", "app.cli", "notifications", "--loop", "60"]
+    # The image's check probes the API, which the notifier does not serve. Healthy instead
+    # means: a pass finished within two loop intervals and a minute.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(0 if time.time() - os.path.getmtime('/tmp/notifier-alive') < 180 else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 2m
+      retries: 3
     environment: *backend-env
     depends_on:
       migrate:

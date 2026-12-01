@@ -539,7 +539,10 @@ PostgreSQL; alert on anything else.
 **Emails are going out.** Create a check that expects a ping every 5 minutes (grace period
 10 minutes) in a "dead man's switch" service such as healthchecks.io, put its URL into
 `NOTIFIER_PING_URL` in `.env` and run `docker compose -f docker-compose.prod.yml up -d`. The
-notifier pings after every cycle, so you are alerted when it stops.
+notifier pings after every cycle, so you are alerted when it stops. Without a monitor,
+`docker compose -f docker-compose.prod.yml ps` shows the same thing: the notifier is `unhealthy`
+when no cycle has finished for 11 minutes (two cycles and a minute). Deploys wait for it to be
+healthy.
 
 **Backups run.** Create a daily check (grace period a few hours) and put its URL into
 `BACKUP_PING_URL` in `.env`. `deploy/backup.sh` pings it after each successful backup and

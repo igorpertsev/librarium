@@ -13,6 +13,7 @@ import argparse
 import asyncio
 import json
 import sys
+import tempfile
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -257,6 +258,11 @@ async def _rotate_mfa_keys(settings: Settings) -> None:
         )
 
 
+# Touched after every completed pass of the notifier, so the container's health check can tell
+# a working loop from a stuck or crashed one (see the notifier's healthcheck in the compose files).
+NOTIFIER_HEARTBEAT = Path(tempfile.gettempdir()) / "notifier-alive"
+
+
 async def _notifications(settings: Settings, *, loop_seconds: int | None) -> None:
     """Queue due-soon/overdue reminders and deliver pending emails, once or in a loop."""
     db = Database(settings)
@@ -300,6 +306,7 @@ async def _notifications(settings: Settings, *, loop_seconds: int | None) -> Non
                         f"{report.failed} failed, {report.expired} expired."
                     )
             await ping_monitor(http, settings.notifier_ping_url)  # "still running"
+            NOTIFIER_HEARTBEAT.touch()
             if not loop_seconds:
                 break
             await asyncio.sleep(loop_seconds)
