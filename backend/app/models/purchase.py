@@ -35,6 +35,22 @@ class PurchaseRequest(TimestampMixin, Base):
         sa.ForeignKey("books.id", ondelete="SET NULL")
     )
 
+    # The librarian's decisions; any may follow any other (a declined suggestion can be reopened).
+
+    def mark_ordered(self) -> None:
+        self.status = PurchaseStatus.ORDERED
+
+    def mark_added(self, book_id: uuid.UUID) -> None:
+        """The book is in the catalogue; voters are told (``PurchaseAdded``)."""
+        self.status = PurchaseStatus.ADDED
+        self.book_id = book_id
+
+    def decline(self) -> None:
+        self.status = PurchaseStatus.DECLINED
+
+    def reopen(self) -> None:
+        self.status = PurchaseStatus.OPEN
+
 
 class PurchaseVote(Base):
     __tablename__ = "purchase_votes"

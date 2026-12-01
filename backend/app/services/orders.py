@@ -28,11 +28,10 @@ from app.events.circulation import LoanRenewed, OrderPlaced, OrderStatusChanged
 from app.models import Book, Cart, CartItem, LibrarySettings, Order, OrderItem, User
 from app.models.enums import (
     ACTIVE_ORDER_STATUSES,
-    CUSTOMER_CANCELLABLE_STATUSES,
-    ORDER_STATUS_TRANSITIONS,
     BookStatus,
     OrderStatus,
 )
+from app.models.order import invalid_transition
 from app.repositories import orders as orders_repo
 from app.repositories.availability import reserved_book_ids
 from app.schemas.pickup import PickupChoice
@@ -219,34 +218,29 @@ async def get_order(
     return order
 
 
-async def _apply_status(session: AsyncSession, order: Order, new_status: OrderStatus) -> None:
+async def _move(session: AsyncSession, order: Order, status: OrderStatus) -> None:
+    """The library moves an order on with the entity's verb for ``status``."""
     now = datetime.now(UTC)
-    order.status = new_status
-    if new_status is OrderStatus.CONFIRMED:
-        order.confirmed_at = now
-    elif new_status is OrderStatus.RETURNED:
-        order.returned_at = now
-        # Late: the library's fee per day for every day after the due date.
-        days_late = (now.date() - order.due_date).days
-        if days_late > 0:
-            fee_per_day = (await get_library_settings(session)).late_fee_per_day
-            if fee_per_day > 0:
-                order.late_fee = fee_per_day * days_late
-    elif new_status is OrderStatus.CANCELLED:
-        order.cancelled_at = now
-    # Keep the indexed reservation flag in sync with ACTIVE_ORDER_STATUSES.
+    if status is OrderStatus.CONFIRMED:
+        order.hand_over(now)
+    elif status is OrderStatus.RETURNED:
+        if not order.can_move_to(status):
+            raise invalid_transition(order.status, status)
+        fee = (await get_library_settings(session)).late_fee_per_day
+        order.take_back(now, late_fee_per_day=fee)
+    elif status is OrderStatus.CANCELLED:
+        order.cancel(now)
+    else:
+        raise invalid_transition(order.status, status)
+    await _sync_reservation_flags(session, order)
+
+
+async def _sync_reservation_flags(session: AsyncSession, order: Order) -> None:
+    """Keep the indexed ``reservation_active`` flag of the items in step with the order."""
     await session.execute(
         update(OrderItem)
         .where(OrderItem.order_id == order.id)
-        .values(reservation_active=new_status in ACTIVE_ORDER_STATUSES)
-    )
-
-
-def _invalid_transition(current: OrderStatus, target: OrderStatus) -> ConflictError:
-    return ConflictError(
-        f"Cannot change order status from '{current.value}' to '{target.value}'",
-        code="INVALID_STATUS_TRANSITION",
-        details={"current_status": current.value, "requested_status": target.value},
+        .values(reservation_active=order.status in ACTIVE_ORDER_STATUSES)
     )
 
 
@@ -262,9 +256,8 @@ async def cancel_own_order(session: AsyncSession, user: User, order_id: uuid.UUI
     order = await orders_repo.lock_order(session, order_id, user_id=user.id)
     if order is None:
         raise order_not_found()
-    if order.status not in CUSTOMER_CANCELLABLE_STATUSES:
-        raise _invalid_transition(order.status, OrderStatus.CANCELLED)
-    await _apply_status(session, order, OrderStatus.CANCELLED)
+    order.withdraw(datetime.now(UTC))
+    await _sync_reservation_flags(session, order)
     await waitlist.notify_waiting_readers(session, await _book_ids(session, order.id))
     await session.commit()
     return await get_order(session, order_id)
@@ -277,9 +270,7 @@ async def change_status(
     if order is None:
         raise order_not_found()
     if order.status is not new_status:
-        if new_status not in ORDER_STATUS_TRANSITIONS[order.status]:
-            raise _invalid_transition(order.status, new_status)
-        await _apply_status(session, order, new_status)
+        await _move(session, order, new_status)
         # Only the library's changes are announced: a reader cancelling their own request
         # (cancel_own_order) is not emailed about it.
         await events.publish(

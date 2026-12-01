@@ -243,13 +243,18 @@ decides.
 
 ### L3. Behaviour that concerns one entity lives on that entity (SHOULD)
 
-The models are anemic today: 33 tables, 5 small methods on them, and the rules in service modules.
-New behaviour that reads or changes only one entity goes on the entity. Service functions keep what
-spans several entities or needs the session, the clock or an adapter.
+Behaviour that reads or changes only one entity goes on the entity. Service functions keep what
+spans several entities or needs the session or an adapter; they pass the clock and the library's
+rules in (`order.take_back(now, late_fee_per_day=...)`), so the entity stays testable without a
+database. `tests/test_entity_rules.py` checks these rules directly.
 
-The first candidate is the order lifecycle. The allowed transitions are a dictionary in
-`models/enums.py`, checked in `services/orders.py`. They belong on `Order`, as `hand_over()`,
-`mark_returned()` and `cancel()`.
+| Entity | Behaviour |
+| --- | --- |
+| `Order` | `hand_over()`, `take_back()` (with the late fee), `cancel()`, `withdraw()` (the reader, only before hand-over), `can_move_to()` |
+| `AdvanceReservation` | `fulfil()`, `cancel()` (only while active) |
+| `Notification` | `mark_sent()`, `record_failed_attempt()` (retries with doubling delay, gives up after `MAX_ATTEMPTS`), `expire()` |
+| `PurchaseRequest` | `mark_ordered()`, `mark_added(book_id)`, `decline()`, `reopen()` |
+| `Review` | `write()` (a text waits for moderation), `moderate()` |
 
 *Fix a violation with:* **Heal Entity Anemia**, done as **Move Logic from Service to Entity**
 followed by **Replace Setter**.
@@ -258,7 +263,9 @@ followed by **Replace Setter**.
 
 Code outside an entity must not assign to `status` or other state fields directly
 (`order.status = ...`). It calls a method named after the business action, which checks that the
-change is allowed. Today 11 such assignments exist in services; see the known exceptions.
+change is allowed. A plain label that a librarian picks in a form, where any value may follow any
+other (a copy's availability label, `books.py`), is a field edit rather than a state change, and
+may be assigned.
 
 *Fix a violation with:* **Replace Setter.** Find the right verb with whoever knows the library
 process: a librarian "hands over" books; nobody "sets the status to confirmed". Remove the
@@ -432,7 +439,7 @@ grep -rn "Notification(" backend/app/services | grep -v services/notifications.p
 ```
 
 ```bash
-grep -rn "\.status = " backend/app/services
+grep -rn "\.status = " backend/app/services  # books.py only (a form label)
 ```
 
 ```bash
@@ -465,8 +472,6 @@ Existing violations, largest first. Fix one when you work in that area; never ad
 | R2 | `orders.py` imports `LibrarySettings` to annotate a parameter | A type exported by Library Policy's service |
 | R4, R5 | `users` mixes credentials, profile, contacts, Telegram chat and calendar token | Extract Specialized Table when Members or Notifications change |
 | R4 | `library_settings` holds Circulation rules, `require_staff_mfa` (Identity) and `pick_group_id` (Curation) | Move each setting to its owner |
-| L4 | 11 direct `.status =` assignments in `orders`, `reservations`, `purchases`, `books`, `notifications` | Replace Setter, then Remove Setter |
-| L3 | Order transitions live in `enums.py` and `orders.py`, not on `Order` | Move Logic from Service to Entity |
 | L6 | ISBN cleanup implemented four times; money as a bare amount plus currency | Replace Primitive with Value Object |
 | L7 | `Book` (a copy), `CONFIRMED` (handed over), `reservation_active`, `pick` | Enforce Ubiquitous Language |
 | L1 | `/users/me` (33 endpoints, 14 service modules, 5 contexts) and `/admin` (67 endpoints, 20 modules, 10 contexts) live in one router file each | Split into one router per context under the same URL prefixes |

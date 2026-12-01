@@ -236,14 +236,19 @@ async def update(
                     "Add the book to the catalogue first (same ISBN, or title and author)",
                     code="BOOK_NOT_IN_CATALOGUE",
                 )
-            request.book_id = book_id
+            request.mark_added(book_id)
             voters = (
                 await session.scalars(
                     select(PurchaseVote.user_id).where(PurchaseVote.request_id == request.id)
                 )
             ).all()
             await events.publish(session, PurchaseAdded(book_id=book_id, voter_ids=tuple(voters)))
-        request.status = status
+        elif status is PurchaseStatus.ORDERED:
+            request.mark_ordered()
+        elif status is PurchaseStatus.DECLINED:
+            request.decline()
+        else:
+            request.reopen()
     await session.commit()
     return await _view(session, staff, request)
 

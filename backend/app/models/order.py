@@ -7,9 +7,16 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
+from app.core.exceptions import ConflictError
 from app.models.base import Base, TimestampMixin, str_enum, uuid_pk
 from app.models.book import Book
-from app.models.enums import BookCategory, ContactMethod, OrderStatus
+from app.models.enums import (
+    CUSTOMER_CANCELLABLE_STATUSES,
+    ORDER_STATUS_TRANSITIONS,
+    BookCategory,
+    ContactMethod,
+    OrderStatus,
+)
 from app.models.pickup import PickupPoint
 
 MONEY = sa.Numeric(10, 2)
@@ -83,6 +90,50 @@ class Order(TimestampMixin, Base):
         lazy="raise",
         cascade="all, delete-orphan",
         order_by="OrderItem.position",
+    )
+
+    # --- Lifecycle: requested (pending) -> handed over (confirmed) -> returned, or cancelled
+    # before hand-over. ``ORDER_STATUS_TRANSITIONS`` lists the allowed moves. The caller keeps
+    # ``OrderItem.reservation_active`` in step (one UPDATE for all items).
+
+    def can_move_to(self, status: OrderStatus) -> bool:
+        return status in ORDER_STATUS_TRANSITIONS[self.status]
+
+    def hand_over(self, now: datetime) -> None:
+        """The library gives the books to the reader; the loan runs until the due date."""
+        self._move_to(OrderStatus.CONFIRMED)
+        self.confirmed_at = now
+
+    def take_back(self, now: datetime, *, late_fee_per_day: Decimal) -> None:
+        """The books are back. A late return owes the library's fee for every day late."""
+        self._move_to(OrderStatus.RETURNED)
+        self.returned_at = now
+        days_late = (now.date() - self.due_date).days
+        if days_late > 0 and late_fee_per_day > 0:
+            self.late_fee = late_fee_per_day * days_late
+
+    def cancel(self, now: datetime) -> None:
+        """The library cancels a request that has not been handed over."""
+        self._move_to(OrderStatus.CANCELLED)
+        self.cancelled_at = now
+
+    def withdraw(self, now: datetime) -> None:
+        """The reader withdraws their own request, which is allowed only before hand-over."""
+        if self.status not in CUSTOMER_CANCELLABLE_STATUSES:
+            raise invalid_transition(self.status, OrderStatus.CANCELLED)
+        self.cancel(now)
+
+    def _move_to(self, status: OrderStatus) -> None:
+        if not self.can_move_to(status):
+            raise invalid_transition(self.status, status)
+        self.status = status
+
+
+def invalid_transition(current: OrderStatus, target: OrderStatus) -> ConflictError:
+    return ConflictError(
+        f"Cannot change order status from '{current.value}' to '{target.value}'",
+        code="INVALID_STATUS_TRANSITION",
+        details={"current_status": current.value, "requested_status": target.value},
     )
 
 

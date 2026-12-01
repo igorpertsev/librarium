@@ -35,3 +35,15 @@ class Review(TimestampMixin, Base):
         str_enum(ReviewStatus, "review_status"), index=True
     )
     moderated_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    def write(self, rating: int, text: str) -> None:
+        """A reader rates the book; a text goes to moderation first, a bare rating shows."""
+        self.rating = rating
+        self.text = text
+        self.status = ReviewStatus.PENDING if text else ReviewStatus.PUBLISHED
+        self.moderated_at = None
+
+    def moderate(self, decision: ReviewStatus, now: datetime) -> None:
+        """A librarian publishes or rejects the review (or sends it back to pending)."""
+        self.status = decision
+        self.moderated_at = now

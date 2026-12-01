@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
@@ -58,3 +58,30 @@ class Notification(Base):
     push_sent_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     # When the reader saw it in the app's notification list (NULL: unread).
     read_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+
+    # --- Delivery: pending -> sent, or failed after MAX_ATTEMPTS, or expired.
+
+    def mark_sent(self, now: datetime) -> None:
+        self.status = NotificationStatus.SENT
+        self.sent_at = now
+
+    def record_failed_attempt(self, error: str, now: datetime) -> bool:
+        """Count a failed attempt: retry later with a growing delay, or give up after
+        ``MAX_ATTEMPTS``. Returns whether it gave up."""
+        self.attempts += 1
+        self.last_error = error[:500]
+        if self.attempts >= MAX_ATTEMPTS:
+            self.status = NotificationStatus.FAILED
+            return True
+        self.next_attempt_at = now + BASE_RETRY_DELAY * 2 ** (self.attempts - 1)
+        return False
+
+    def expire(self) -> None:
+        """Too old to be useful, or the reader can no longer receive it."""
+        self.status = NotificationStatus.EXPIRED
+
+
+MAX_ATTEMPTS = 5
+"""Delivery attempts before a notice is given up as failed."""
+BASE_RETRY_DELAY = timedelta(minutes=5)
+"""Delay before the first retry; it doubles with every further attempt."""

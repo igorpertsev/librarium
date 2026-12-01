@@ -61,9 +61,7 @@ from app.services.orders import order_not_found
 from app.services.telegram import Bot, TelegramError
 from app.services.web_push import PushMessage, PushSender, has_subscriptions, send_to_user
 
-MAX_ATTEMPTS = 5
 MAX_AGE = timedelta(days=7)  # older queued messages are no longer useful
-BASE_RETRY_DELAY = timedelta(minutes=5)
 
 Sender = Callable[[EmailMessage], Awaitable[None]]
 
@@ -590,13 +588,9 @@ async def _compose(
 
 def _failed(notification: Notification, error: str, now: datetime, report: DeliveryReport) -> None:
     """Count a failed attempt: try again later with a growing delay, or give up."""
-    notification.attempts += 1
-    notification.last_error = error[:500]
-    if notification.attempts >= MAX_ATTEMPTS:
-        notification.status = NotificationStatus.FAILED
+    if notification.record_failed_attempt(error, now):
         report.failed += 1
     else:
-        notification.next_attempt_at = now + BASE_RETRY_DELAY * 2 ** (notification.attempts - 1)
         report.retried += 1
 
 
@@ -681,7 +675,7 @@ async def deliver_pending(
             else await _compose(session, notification, user, settings.app_base_url, now, zone)
         )
         if user is None or composed is None:
-            notification.status = NotificationStatus.EXPIRED
+            notification.expire()
             report.expired += 1
             continue
         subject, body = composed
@@ -697,8 +691,7 @@ async def deliver_pending(
             if telegram_error or push_error:
                 _failed(notification, telegram_error or push_error or "", now, report)
             else:
-                notification.status = NotificationStatus.SENT
-                notification.sent_at = now
+                notification.mark_sent(now)
                 report.sent += 1
             continue
         try:
@@ -706,8 +699,7 @@ async def deliver_pending(
         except (smtplib.SMTPException, OSError) as exc:
             _failed(notification, f"{type(exc).__name__}: {exc}", now, report)
         else:
-            notification.status = NotificationStatus.SENT
-            notification.sent_at = now
+            notification.mark_sent(now)
             report.sent += 1
 
     await session.commit()

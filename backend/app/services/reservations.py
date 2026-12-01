@@ -171,7 +171,7 @@ async def cancel(session: AsyncSession, user: User, reservation_id: uuid.UUID) -
     )
     if reservation is None:
         raise NotFoundError("Reservation not found", code="RESERVATION_NOT_FOUND")
-    reservation.status = ReservationStatus.CANCELLED
+    reservation.cancel()
     # The copy may have been kept for this reservation: readers waiting for it get it now.
     await waitlist.notify_waiting_readers(session, [reservation.book_id])
     await session.commit()
@@ -256,7 +256,7 @@ async def activate(session: AsyncSession, now: datetime | None = None) -> int:
                 },
             )
         )
-        reservation.status = ReservationStatus.FULFILLED
+        reservation.fulfil()
         await events.publish(
             session, ReservationReady(user_id=reservation.user_id, book_id=reservation.book_id)
         )

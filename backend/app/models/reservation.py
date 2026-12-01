@@ -6,6 +6,7 @@ from datetime import date
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.exceptions import ConflictError
 from app.models.base import Base, TimestampMixin, str_enum, uuid_pk
 from app.models.enums import ReservationStatus
 
@@ -38,3 +39,19 @@ class AdvanceReservation(TimestampMixin, Base):
         default=ReservationStatus.ACTIVE,
         server_default=ReservationStatus.ACTIVE.value,
     )
+
+    def cancel(self) -> None:
+        """The reader no longer wants the copy on that date."""
+        self._require_active()
+        self.status = ReservationStatus.CANCELLED
+
+    def fulfil(self) -> None:
+        """The date came and the copy is held for the reader."""
+        self._require_active()
+        self.status = ReservationStatus.FULFILLED
+
+    def _require_active(self) -> None:
+        if self.status is not ReservationStatus.ACTIVE:
+            raise ConflictError(
+                "This reservation is no longer active", code="RESERVATION_NOT_ACTIVE"
+            )

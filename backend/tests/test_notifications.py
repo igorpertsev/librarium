@@ -11,7 +11,8 @@ from sqlalchemy import select, update
 
 from app.models import Notification, Order
 from app.models.enums import NotificationKind, NotificationStatus
-from app.services.notifications import MAX_ATTEMPTS, deliver_pending, queue_reminders
+from app.models.notification import MAX_ATTEMPTS
+from app.services.notifications import deliver_pending, queue_reminders
 from tests.conftest import (
     API,
     ApiUser,

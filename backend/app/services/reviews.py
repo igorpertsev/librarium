@@ -127,10 +127,7 @@ async def save(
     if review is None:
         review = Review(id=uuid.uuid4(), user_id=user.id, book_id=book_id)
         session.add(review)
-    review.rating = rating
-    review.text = text
-    review.status = ReviewStatus.PENDING if text else ReviewStatus.PUBLISHED
-    review.moderated_at = None
+    review.write(rating, text)
     await session.commit()
     return review
 
@@ -174,8 +171,7 @@ async def moderate(session: AsyncSession, review_id: uuid.UUID, status: ReviewSt
     review = await session.get(Review, review_id)
     if review is None:
         raise review_not_found()
-    review.status = status
-    review.moderated_at = datetime.now(UTC)
+    review.moderate(status, datetime.now(UTC))
     await session.commit()
     return review
 
