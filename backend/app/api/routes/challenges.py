@@ -8,8 +8,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Response, status
 
-from app.api.dependencies import CurrentUser, SessionDep
-from app.api.routes.users import ChildQuery
+from app.api.dependencies import ChildQuery, CurrentUser, SessionDep
 from app.schemas.challenge import ChallengeProgress, ChallengeRead
 from app.schemas.common import error_responses
 from app.services import challenges

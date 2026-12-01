@@ -228,6 +228,14 @@ A router parses and validates input (Pydantic request models), applies the auth 
 calls one service function and returns a response schema. It holds no business rules and runs no
 queries. Today this holds: the only query in `api/routes/` is `SELECT 1` in the health check.
 
+Routers that serve several contexts under one URL prefix are packages with one module per
+context: `api/routes/admin/` (catalog, identity, circulation, notifications, reporting, policy,
+engagement, inventory, acquisitions, curation) and `api/routes/users/` (identity, engagement,
+circulation, members, notifications). Each module declares the prefix itself, so route templates
+stay `/admin/books/{book_id}` and the like; the activity log stores them and reads the record
+type from them. The package's `__init__.py` adds what applies to all of them: tags, the staff
+check and activity log for `/admin`, and the shared error responses.
+
 *Fix a violation with:* **Extract Service from Smart UI.** A rule that ended up in a router or a
 React component is the "smart UI" this refactoring removes.
 
@@ -474,7 +482,6 @@ Existing violations, largest first. Fix one when you work in that area; never ad
 | R4 | `library_settings` holds Circulation rules, `require_staff_mfa` (Identity) and `pick_group_id` (Curation) | Move each setting to its owner |
 | L6 | Money as a bare amount plus a separate currency; age range and copy-group id as bare values | Replace Primitive with Value Object |
 | L7 | `Book` (a copy), `CONFIRMED` (handed over), `reservation_active`, `pick` | Enforce Ubiquitous Language |
-| L1 | `/users/me` (33 endpoints, 14 service modules, 5 contexts) and `/admin` (67 endpoints, 20 modules, 10 contexts) live in one router file each | Split into one router per context under the same URL prefixes |
 
 ---
 

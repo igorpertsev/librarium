@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated
 
@@ -111,6 +112,12 @@ async def require_admin(user: CurrentUser) -> User:
 
 
 AdminUser = Annotated[User, Depends(require_admin)]
+
+# Route dependencies for administrator-only routes (staff routes need ``require_staff``).
+ADMIN_ONLY = [Depends(require_admin)]
+
+# A child profile of the signed-in reader, as an optional query parameter.
+ChildQuery = Annotated[uuid.UUID | None, Query(description="A child profile of the account")]
 
 
 async def require_staff(user: CurrentUser, session: SessionDep) -> User:
