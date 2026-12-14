@@ -21,7 +21,7 @@ dependencies = [
     "python-multipart>=0.0.20",
     "cryptography>=46",
     "minio==7.2.20",
-    "http-ece==1.2.1",
+    "http-ece==1.2.2",
     "py-vapid==1.9.6",
     "webauthn==3.0.1",
 ]
